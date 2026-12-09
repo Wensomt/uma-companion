@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Uma Companion</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <div class="shell">
+    <aside class="rail">
+      <a class="brand" href="#plan" aria-label="Uma Companion"><span class="mark" aria-hidden="true">U</span><strong>Uma<span>Companion</span></strong></a>
+      <nav id="nav" aria-label="Navigation"></nav>
+      <div class="rail-foot" id="rail-foot"></div>
+    </aside>
+    <main>
+      <header class="top">
+        <div><span class="eyebrow">UMAMUSUME: PRETTY DERBY</span><div class="edition">Global / Steam</div></div>
+        <div class="top-actions">
+          <label class="sr" for="language">Language</label><select id="language"><option value="pl">Polski</option><option value="en">English</option></select>
+          <button type="button" class="button" id="demo"></button>
+          <button type="button" class="button" id="close-companion"></button>
+        </div>
+      </header>
+      <div id="status" role="status" aria-live="polite"></div>
+      <div id="data-freshness" class="freshness" role="status"></div>
+      <div class="workspace">
+        <section id="filters"></section>
+        <section id="view" aria-live="polite" aria-busy="true"><div class="empty">Loading Uma Companion…</div></section>
+      </div>
+    </main>
+  </div>
+  <dialog id="parent-picker" aria-labelledby="parent-picker-title"></dialog>
+</body>
+</html>

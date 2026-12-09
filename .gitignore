@@ -1,0 +1,15 @@
+node_modules/
+.uma-local/
+*.mdb
+*.sqlite*
+!/research/ai-study.sqlite.gz
+!/research/skill-research.sqlite.gz
+*.log
+*.gguf
+trained_chara_data.json
+support_card_data.json
+card_data.json
+game-catalog*.json
+/AUDYT-COMPANION-2026-12-05.md
+/dist/
+__pycache__/
