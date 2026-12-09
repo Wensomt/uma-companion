@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { attachMaster } from './master.mjs';
 import { fetchCatalog } from './gametora.mjs';
 
-const schemaRevision = 2;
+const schemaRevision = 3;
 function missingNames(raw, catalog) {
   const missing = new Set();
   for (const card of raw.characters ?? []) if (!catalog.characters[card.id]) missing.add('T' + card.id);
@@ -33,7 +33,7 @@ export function catalogUpdater({ account, current, save, installation, today, fe
         before.reader !== schemaRevision || (missing.length && before.coverage !== coverage)));
       const build = installed?.build ?? raw.gameVersion ?? parsed.gameVersion;
       const publicNeeded = !data || before.publicDate !== asOf || before.publicBuild !== build ||
-        (before.publicDataset !== 2 && !data.japan) ||
+        (before.publicDataset !== 3 && (!data.japan || !data.supports?.some(card => card.unique))) ||
         (missing.length && before.publicCoverage !== coverage);
       if (!publicNeeded && !localNeeded) {
         state = { status: 'ok', checkedAt: state.checkedAt ?? null, build };
@@ -56,7 +56,7 @@ export function catalogUpdater({ account, current, save, installation, today, fe
           lastAttempt = { key: signature, at: stamp() };
           try {
             const publicData = await fetchPublic(asOf, build);
-            await save(await buildFrom(publicData, { publicDate: asOf, publicBuild: build, publicCoverage: coverage, publicDataset: 2 }));
+            await save(await buildFrom(publicData, { publicDate: asOf, publicBuild: build, publicCoverage: coverage, publicDataset: 3 }));
           } catch (error) {
             state = { ...state, status: current().data ? 'cached' : 'retry' };
             if (!current().data) throw error;

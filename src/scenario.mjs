@@ -8,6 +8,15 @@ export const scenarioNames = {
   5: 'Grandmasters: Legacies Immortal',
 };
 
+export const parentingScenarios = {
+  1: { sparkStats: ['Speed', 'Stamina'], source: 'https://gametora.com/umamusume/ura-finals', ssPreference: 0 },
+  2: { sparkStats: ['Power', 'Wit'], source: 'https://gametora.com/umamusume/unity-cup', ssPreference: 1 },
+  3: { sparkStats: ['Speed', 'Guts'], source: 'https://umamusu.wiki/Game%3AGrand_Live', ssPreference: 2,
+    linked: { 10083: 5, 30052: 12 }, excluded: [30081] },
+  4: { sparkStats: ['Stamina', 'Guts'], source: 'https://gametora.com/umamusume/trackblazer', raceBonusWeight: .55 },
+  5: { sparkStats: ['Speed', 'Power'], source: 'https://gametora.com/umamusume/grand-masters', ssPreference: 3, linked: { 30137: 12 } },
+};
+
 const REFERENCE_SS_THRESHOLD = 17500;
 const MINIMUM_COMPARABLE_SAMPLE = 8;
 
@@ -61,15 +70,21 @@ export function objectivesFor(trainee, catalog, scenario) {
   return catalog.objectives[cardId] ?? catalog.objectives[trainee.charaId] ?? null;
 }
 
-export function chooseScenario(account, trainee, target, catalog) {
+export function chooseScenario(account, trainee, target, catalog, mode = null) {
   const evidence = scenarioEvidence(account, catalog, trainee);
   const supported = evidence.rows.filter(scenario => objectivesFor(trainee, catalog, scenario));
+  const comparisons = mode ? evidence.rows.map(row => ({ id: row.id, name: row.name,
+    supported: supported.some(scenario => scenario.id === row.id), sparkStats: parentingScenarios[row.id]?.sparkStats ?? [],
+    source: parentingScenarios[row.id]?.source ?? null })) : null;
   const selected = supported.find(scenario => scenario.id === target.scenarioId);
-  if (selected) return { scenario: selected, reason: 'selected', ...evidence };
+  if (selected) return { scenario: selected, reason: 'selected', comparisons, ...evidence };
   const matching = supported.filter(scenario => scenario.trainee?.count >= MINIMUM_COMPARABLE_SAMPLE);
   const scope = matching.length >= 2 ? 'trainee' : 'account';
   const ranked = supported.filter(scenario => scenario[scope]?.count >= MINIMUM_COMPARABLE_SAMPLE)
     .sort((a, b) => conservativeRate(b[scope]) - conservativeRate(a[scope]) || b[scope].median - a[scope].median);
-  const scenario = ranked[0] ?? supported.find(candidate => candidate.id === catalog.scenario?.id) ?? supported[0] ?? null;
-  return { scenario, reason: ranked.length ? scope : 'calendar', ...evidence };
+  const evidenceChoice = mode && supported.length > 1 && ranked.length < 2 ? null : ranked[0];
+  const profiles = mode ? supported.filter(row => parentingScenarios[row.id]?.ssPreference != null).sort((a, b) =>
+    parentingScenarios[b.id].ssPreference - parentingScenarios[a.id].ssPreference) : [];
+  const scenario = evidenceChoice ?? profiles[0] ?? supported.find(candidate => candidate.id === catalog.scenario?.id) ?? supported[0] ?? null;
+  return { scenario, reason: evidenceChoice ? scope : profiles.length > 1 ? 'parent-profile' : 'calendar', comparisons, ...evidence };
 }

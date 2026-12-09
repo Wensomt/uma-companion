@@ -1,7 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
 
 const tables = ['chara_data', 'card_data', 'support_card_data', 'skill_data', 'skill_set', 'available_skill_set',
-  'race_course_set', 'single_mode_program', 'single_mode_scenario', 'succession_factor', 'succession_relation', 'text_data'];
+  'support_card_effect_table', 'support_card_unique_effect', 'single_mode_hint_gain', 'single_mode_training_effect',
+  'idle_single_mode_training_cut', 'race_course_set', 'single_mode_program', 'single_mode_scenario', 'succession_factor', 'succession_relation', 'text_data'];
 
 export function auditGameKnowledge(install, catalog, engine, account) {
   const counts = Object.fromEntries(['characters', 'supports', 'skills', 'courses', 'factors', 'programs']
@@ -10,7 +11,7 @@ export function auditGameKnowledge(install, catalog, engine, account) {
   const matched = engineSkills.filter(id => catalog.skills[id]).length;
   const collections = { veterans: account.runs.length, supports: account.supports?.length ?? null, trainees: account.characters?.length ?? null };
   const result = { build: install?.build ?? catalog.gameVersion, catalog: catalog.version, counts, matched, engineSkills: engineSkills.length,
-    collections, source: null, master: {}, tableCount: null };
+    collections, source: null, master: {}, tableCount: null, supportEffects: catalog.training?.supportCount ?? 0 };
   if (!install?.master) return result;
   let db;
   try {

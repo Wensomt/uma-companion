@@ -5,6 +5,7 @@ import { mkdir, mkdtemp } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { aiStudy } from '../src/ai-study.mjs';
+import { roadmapOptions, observedDeck } from '../src/account-roadmap.mjs';
 
 test('AI study validates local choices and persists evidence and owner controls across restart', async t => {
   const tmp = resolve('.uma-local', 'tests');
@@ -87,4 +88,53 @@ test('existing synergy records and activity migrate activations by skill identit
   assert.deepEqual(JSON.parse(saved.prepare('SELECT data FROM studies').get().data).short.outcomes, expected);
   assert.equal(saved.prepare("SELECT value FROM study_state WHERE key='skillOutcomeSchema'").get().value, '1');
   saved.close();
+});
+
+test('Qwen reviews and persists a legal account project even with no race simulator', async t => {
+  const tmp = resolve('.uma-local', 'tests');
+  await mkdir(tmp, { recursive: true });
+  const directory = await mkdtemp(join(tmp, 'roadmap-'));
+  const model = createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const schema = JSON.parse(raw).response_format.schema;
+    const response = Object.fromEntries(Object.entries(schema.properties).map(([field, rule]) => [field, rule.enum[0]]));
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(response) } }] }));
+  });
+  await new Promise(resolve => model.listen(0, '127.0.0.1', resolve));
+  t.after(() => model.close());
+  const course = { id: 1, name: 'Test Track', surface: 'Turf', distance: 'Medium', meters: 2000 };
+  const rules = { version: 'test-roadmap', gameVersion: '1', asOf: '2026-12-05', characters: {}, skills: {}, supports: {}, courses: { 1: course },
+    events: { 90: { id: 90, name: 'Confirmed cup', start: '2026-12-18', courseId: 1 } }, future: {
+      cm: [{ id: 91, name: 'Tentative cup', estimatedStart: '2027-01-05', race: course }],
+    } };
+  const account = { runs: [], imports: {}, characters: [], supports: [] };
+  const current = { target: { focus: 'Team Trials', courseId: 1, style: 'Front Runner', surface: 'Turf', distance: 'Medium', purpose: 'account' },
+    steps: [{ role: 'final', trainee: { name: 'Fixture Uma' }, parents: [], modes: { auto: { deck: { cards: [] } } } }],
+    status: 'final', careers: 1 };
+  const options = roadmapOptions(current, account, rules);
+  assert.deepEqual(options.options.map(row => row.id), ['cm-90']);
+  assert.equal(options.watch[0].name, 'Tentative cup');
+  const config = {
+    model: { available: true, connect: async () => 'http://127.0.0.1:' + model.address().port },
+    catalog: () => rules, account: () => account, installation: () => null, plan: () => current,
+    accountPlan: { account: () => account, project: async goal => {
+      assert.equal(goal.input.eventId, 90);
+      return { status: 'final', first: 'Fixture Uma', careers: 1, steps: [] };
+    } },
+  };
+  const study = aiStudy(directory, config);
+  await study.tick();
+  assert.equal(study.status().roadmap.entries[0].result.first, 'Fixture Uma');
+  assert.equal(study.status().roadmap.pending, 0);
+  assert.ok(study.status().activity.some(row => row.kind === 'roadmap'));
+  study.close();
+  const reopened = aiStudy(directory, config);
+  assert.equal(reopened.roadmap().entries[0].goal.name, 'Confirmed cup');
+  reopened.close();
+  const ids = [1, 2, 3, 4, 5, 6];
+  const result = observedDeck({ runs: [{ selection: 'owned', scenarioId: 5, rating: 20000, historicalSupports: ids },
+    { selection: 'unverified', scenarioId: 5, rating: 99000, historicalSupports: ids }] }, 5, ids);
+  assert.deepEqual(result, { comparable: 1, matching: 1, modeKnown: false, levelsKnown: false, median: 20000 });
 });

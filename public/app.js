@@ -121,7 +121,8 @@ function filterBar() {
   }
   $('#filters').innerHTML = `<div class="filters">
     ${purpose}
-    ${field('Trainee', select('traineeId', state.variants.map(item => [item.id, fullName(item)]), target.traineeId))}
+    ${field('Trainee', select('traineeId', [...(target.purpose === 'parent' ? [['', t('Wybierz najlepszego parenta', 'Choose the best parent')]] : []),
+      ...state.variants.map(item => [item.id, fullName(item)])], target.traineeId))}
     ${field(t('Styl', 'Style'), select('style', values(styles), target.style))}
     ${field(t('Nawierzchnia', 'Surface'), select('surface', values(['Turf', 'Dirt']), target.surface))}
     ${field(t('Dystans', 'Distance'), select('distance', values(distances), target.distance))}
@@ -130,6 +131,8 @@ function filterBar() {
     ${field('Champions Meeting', select('eventId', [['', t('Bez wydarzenia', 'No event')], ...eventList], target.eventId))}
     ${field(t('Scenariusz', 'Scenario'), select('scenarioId', [['', t('Dobierz automatycznie', 'Choose automatically')],
       ...state.scenarios.filter(row => row.sharedCharacterGoals).map(row => [row.id, row.name])], target.scenarioId))}
+    ${field(t('Priorytet parentingu', 'Parenting priority'), select('parentingFocus', [['ss', t('SS i statystyki', 'SS and stats')],
+      ['affinity', t('Wspólne wygrane G1', 'Shared G1 wins')]], target.parentingFocus ?? 'ss'))}
     ${target.purpose === 'parent' ? field(t('Docelowy spark', 'Target spark'), select('sparkTarget',
       [['', t('Dystans celu', 'Target distance')], ...values(['Turf', 'Dirt', ...distances, ...styles])], target.sparkTarget)) : ''}
     ${target.purpose === 'parent' ? field(t('Minimum sparka', 'Minimum spark'), select('minimumStars', [[1, '1★'], [2, '2★'], [3, '3★']], target.minimumStars ?? 2)) : ''}
@@ -137,11 +140,12 @@ function filterBar() {
 }
 
 function splitControls() {
-  const borrowList = state.borrowOptions.map(card => [card.id, card.name]);
+  const borrowList = state.borrowOptions.slice().sort((a, b) => a.name.localeCompare(b.name)).map(card => [card.id, card.name]);
   const skillList = state.skillOptions.filter(skill => skill.name && !/^[0-9]/.test(skill.name))
     .sort((a, b) => a.name.localeCompare(b.name)).map(skill => [skill.id, skill.name]);
   return details(t('Pożyczka i docelowy skill', 'Rental and target skill'), `<div class="filters">
-    ${field(t('Dostępna pożyczka', 'Available rental'), select('borrowId', [['', t('Brak', 'None')], ...borrowList], target.borrowId))}
+    ${field(t('Pożyczka supportu', 'Support rental'), select('borrowId', [['auto', t('Dobierz jedną kartę z Global', 'Suggest one Global card')],
+      ['none', t('Bez pożyczki', 'No rental')], ...borrowList], target.borrowId ?? 'auto'))}
     ${field('Level', input('borrowLevel', target.borrowLevel ?? 50, 'number', 'min="1" max="50"'))}
     ${field('Limit Break', input('borrowLB', target.borrowLB ?? 4, 'number', 'min="0" max="4"'))}
     ${field('Prioritized Skills', select('prioritySkillId', [['', t('Automatycznie', 'Automatic')], ...skillList], target.prioritySkillId))}
@@ -217,8 +221,26 @@ const turn = value => {
 function modeCard(mode) {
   const { deck, agenda, purchase, scenarioEvidence } = mode;
   const skillList = deck.skills.map(skill => chip(skill.name + ' · ' + n(Math.round(skill.chance * 100)) + '%'));
+  const profiles = {
+    1: t('Prostszy harmonogram Manual. Cele trainee rezerwują część terminów G1.', 'Simpler Manual schedule with some G1 dates reserved for trainee goals.'),
+    2: t('Ignited Skills. Część efektów wymaga rozwoju drużyny.', 'Ignited Skills. Some effects require developing the team.'),
+    3: t('Light Hello wspiera Performance Tokens. Dodatkowe G1 kosztują tury na trening i koncert.', 'Light Hello helps with Performance Tokens. Additional G1s cost training and concert progress.'),
+    4: t('Więcej swobody w G1. Wynik zależy od kalendarza startów, Race Bonus i sklepu.', 'Flexible G1 scheduling, with results sensitive to the race schedule, Race Bonus and shop.'),
+    5: t('Boginie wspierają trening i hinty. Wiele dodatkowych startów ogranicza czas na rozwój statów i zbieranie fragmentów na wybranych treningach.', 'Wisdom supports training and hints. Extra races trade away training turns and control over fragment collection.'),
+  };
   return `<div class="panel mode-panel"><div class="inline-title"><h3>${escape(deck.mode)}</h3>${chip(n(deck.cards.length) + ' / 6')}</div>
     <p>${escape(agenda.scenario?.name ?? t('Brak danych scenariusza lub celów', 'Missing scenario or career goals'))}</p>
+    ${mode.trainingFocus ? '<p><strong>Training Focus</strong> ' + escape(mode.trainingFocus) + '</p>' : ''}
+    ${scenarioEvidence?.comparisons?.length ? details(t('Scenariusze pod parenting', 'Parenting scenarios'),
+      (scenarioEvidence.reason === 'parent-profile' ? '<p>' + t('Wybór oparty na mechanice scenariusza. Historia nie daje jeszcze porównywalnych prób z dwóch scenariuszy.',
+        'The choice uses the scenario profile. The history does not yet have comparable samples from two scenarios.') + '</p>' :
+        scenarioEvidence.reason === 'affinity' ? '<p>' + t('Ten scenariusz mieści więcej potrzebnych G1 względem kosztu startów.',
+          'This scenario fits more of the desired G1 wins for its racing cost.') + '</p>' : '') +
+      table([t('Scenariusz', 'Scenario'), t('Plusy i koszt', 'Benefits and costs')], scenarioEvidence.comparisons.map(row => [
+        escape(row.name), (row.sparkStats.length ? 'Spark ' + escape(row.sparkStats.join(' + ')) + '. ' : '') + escape(profiles[row.id] ?? '—') + (!row.supported ? ' <small>' +
+        t('Brak zweryfikowanej agendy w Companion.', 'Companion has no verified agenda.') + '</small>' : '') +
+        (row.source ? ' <a href="' + escape(row.source) + '" target="_blank" rel="noreferrer">' + t('Zasady', 'Rules') + '</a>' : ''),
+      ]))) : ''}
     ${scenarioEvidence?.rows.length ? details(t('Dlaczego ten scenariusz i jak często padało SS?', 'Why this scenario, and how often did you reach SS?'),
       '<p><strong>SS ≥ ' + n(scenarioEvidence.minSS) + '</strong> · ' + escape(scenarioEvidence.source) + '</p>' +
       '<p>' + t('Zapisane runy w rosterze z wynikiem ≥1 000. Tryb gry i liczba zarzuconych prób są nieznane.',
@@ -234,27 +256,50 @@ function modeCard(mode) {
       'Optional races are limited to preserve training turns and SP. SS is a secondary goal for white spark quality.') + '</small>' : ''}
     ${!mode.actionable ? warning(t('Setup częściowy. Uzupełnij talię, dane agendy lub aptitudes zablokowanych celów.', 'Partial setup. Check missing cards, agenda data or career goal aptitudes.')) : ''}
     <div class="deck-gallery">${deck.cards.map(card => `<div class="deck-entry">${visualAsset('support', card.id, card.type ?? 'S', 'card-art')}
-      <div><strong>${escape(card.name)}</strong><small>Lv ${n(card.level)} · LB ${n(card.limitBreak)}${card.borrowed ? ' · ' + t('Pożyczona', 'Rental') : ''}</small></div></div>`).join('')}</div>
+      <div><strong>${escape(card.name)}</strong><small>Lv ${n(card.level)} · LB ${n(card.limitBreak)}${card.borrowed ? ' · ' +
+        (card.rentalAssumed ? t('Sugerowana pożyczka', 'Suggested rental') : t('Pożyczona', 'Rental')) : ''}</small>
+      ${mode.trainingFocus ? '<small>' + [card.initialStats ? t('Startowe staty', 'Starting stats') + ' +' + n(card.initialStats) : '',
+        card.statBonuses ? t('Bonus statów', 'Stat bonus') + ' +' + n(card.statBonuses) : '', card.skillPointBonus ? 'SP +' + n(card.skillPointBonus) : '',
+        card.raceBonus ? 'Race Bonus ' + n(card.raceBonus) + '%' : '', card.scenarioLink ? t('Premia scenariusza', 'Scenario link') : ''].filter(Boolean).join(' · ') + '</small>' : ''}</div></div>`).join('')}</div>
+    ${deck.cards.some(card => card.rentalAssumed) ? '<small>' + t('Sprawdź u znajomych, czy karta jest dostępna na podanym poziomie. Możesz wskazać inną pożyczkę i przeliczyć talię.',
+      'Check whether a friend offers this card and level. Select an available rental to recalculate the deck.') + '</small>' : ''}
+    ${deck.mechanics ? trainingFacts(deck.mechanics, Boolean(mode.trainingFocus)) : ''}
     <p><strong>Prioritized Skills</strong></p>${skillList.length ? tags(skillList) : '<small>—</small>'}
     <small>${t('Szacunek dostępu do hintu lub eventu. Model założeń.', 'Estimated hint or event access. Assumption-based model.')}</small>
     <p><strong>${t('Kup pod koniec runu, jeśli dostępne i starczy SP', 'Buy at the end if unlocked and affordable')}</strong><br>
       ${escape(purchase.map(skill => skill.name + (skill.sp ? ' (' + skill.sp + ' SP)' : '')).join(', ') || '—')}</p>
     ${details(t('Agenda i koszt', 'Agenda and cost'), `<p>${n(agenda.foregoneTrainingTurns)} ${t('opcjonalnych wyścigów zamiast treningu', 'optional races instead of training')} ·
       ~${n(deck.indicativeRaceSP)} SP · ${t('potencjalne wspólne G1', 'potential shared G1')} ${n(agenda.potentialSharedG1.length)}.</p>
-      <small>${t('Szacunek fanów sumuje znane nagrody za wygrane na wcześniejszych startach i bonus talii. Sprawdź saldo przed zapisaniem agendy.',
-        'The fan estimate adds known earlier win rewards and the deck bonus. Check the balance before saving the agenda.')}</small>
+      <small>${t('Szacunek fanów zakłada wcześniejsze wygrane i uwzględnia Fan Bonus.', 'The fan estimate assumes earlier wins and includes Fan Bonus.')}
+        ${mode.trainingFocus ? t('Szacunek wygranej G1 zależy od aptitude nawierzchni i dystansu oraz serii startów.', 'Estimated G1 wins depend on surface and distance aptitudes and racing streaks.') : ''}</small>
       ${table([t('Termin', 'Turn'), t('Wyścig', 'Race'), t('Typ', 'Type')], agenda.races.map(row => [
         escape(turn(row.turn)), escape(row.race?.name ?? t('Zarezerwowany cel kariery', 'Reserved career goal')) +
           (row.fanEstimate?.required ? ' <small>≥' + n(row.fanEstimate.required) + ' fans · ~' + n(row.fanEstimate.knownWins) +
             (row.fanEstimate.incomplete ? ' + ?' : '') + (row.fanEstimate.knownWins < row.fanEstimate.required ?
               ' · ' + t('sprawdź próg', 'check threshold') : '') + '</small>' : ''),
-        row.mandatory ? t('Cel kariery', 'Career goal') : escape(row.race.grade),
+        (row.mandatory ? t('Cel kariery', 'Career goal') : escape(row.race.grade)) + (row.expectedWin != null ? ' · ~' + n(row.expectedWin) + '%' : ''),
       ]))}`, true)}
   </div>`;
 }
 
+function trainingFacts(facts, independent) {
+  const vector = values => Object.entries(values).filter(([, value]) => value).map(([name, value]) => name + ' ' + (value > 0 ? '+' : '') + n(value)).join(' · ');
+  const missing = [...new Set(facts.examples.flatMap(row => row.bonded.unmodeled))];
+  return details(t('Policzalne efekty talii', 'Deck effects and training math'),
+    '<p>' + escape(facts.source) + (facts.build ? ' · ' + escape(facts.build) : '') + ' · ' + n(facts.counted) + '/' + n(facts.total) +
+    ' · ' + t('Start z kart', 'Starting bonuses from cards') + ' ' + escape(vector(facts.start) || '—') + '</p>' +
+    (independent ? '<small>' + t('Szacunek całego Independent Training korzysta z osobnego modelu. Przykłady niżej dotyczą pojedynczej tury Manual.',
+      'An Independent Training run uses a separate estimate. The examples below use one Manual training turn.') + '</small>' : '') +
+    (facts.examples.length ? '<p>' + t('Poziom treningu 1, neutralny nastrój, wszystkie karty danego typu na tym samym treningu. Bez dodatkowych premii scenariusza.',
+      'Facility level 1, neutral mood, all matching supports present. Excludes additional scenario bonuses.') + '</p>' +
+      table([t('Trening', 'Training'), t('Baza Steam', 'Steam base'), 'Bond 0', 'Bond 100'],
+        facts.examples.map(row => [escape(row.facility), escape(vector(row.base)), escape(vector(row.early.gains)), escape(vector(row.bonded.gains))])) : '') +
+    (missing.length ? '<small>' + t('Dodatkowe efekty unique wymagające danych tury', 'Extra unique effects requiring turn data') +
+      ' ' + escape(missing.map(id => '#' + id).join(' · ')) + '</small>' : ''));
+}
+
 function stepCard(step, i) {
-  const minimum = step.keep.pink ? `${step.keep.pink} ${step.keep.stars}★` :
+  const minimum = step.keep.pink ? `${step.keep.pink} ${step.keep.stars}★${step.keep.blueStars ? ' · ' + step.keep.blue[0] + ' ' + step.keep.blueStars + '★' : ''}` :
     t('A/S dla nawierzchni, stylu i dystansu oraz działający zestaw skilli.', 'A/S surface, style and distance with a usable skill set.');
   const ideal = step.keep.pink ? `${step.keep.pink} 3★ · ${step.keep.blue?.join(' / ') || 'Speed / Power / Stamina'} · ${step.keep.white ?? t('użyteczne białe sparki', 'relevant white sparks')}` :
     t('S na docelowym dystansie i trafione okna skilli.', 'S in target distance and skills with fitting activation windows.');
@@ -264,7 +309,9 @@ function stepCard(step, i) {
     <div class="route-parents">${step.parents.map((parent, index) => `<div class="route-parent">${parentBadge(parent)}
       <span><small>Parent ${index + 1} · ${n(parent.rating)}</small><strong>${name(parent)}</strong></span></div>`).join('')}</div>
     ${tags([step.target.distance, step.target.surface, step.target.style].map(key => chip(key + ' ' + (step.inherited.aptitudes[key] ?? '—'), 'pink')))}
-    ${step.unlocked?.length ? '<p>' + t('Dirt otwiera dodatkowe cele agendy', 'Dirt opens additional agenda targets') + ' ' + escape(step.unlocked.map(race => race.name).join(', ')) + '.</p>' : ''}
+    ${step.unlocksAptitude ? '<p>' + t('Po tym rollu następna trainee zyskuje', 'This roll raises the next trainee’s aptitude') + ' ' +
+      escape(step.unlocksAptitude.name + ' ' + step.unlocksAptitude.old + ' → ' + step.unlocksAptitude.next) + '.</p>' : ''}
+    ${step.unlocked?.length ? '<p>' + t('Dodatkowe możliwe G1 w kolejnym runie', 'Additional eligible G1s on the next run') + ' ' + escape(step.unlocked.map(race => race.name).join(', ')) + '.</p>' : ''}
     <p class="run-floor"><strong>${t('Zachowaj przy', 'Keep on')}</strong> ${escape(minimum)}</p>
     ${details(t('Idealny wynik i plan po nieudanym rollu', 'Ideal roll and fallback'), `<p><strong>${t('Idealny wynik', 'Ideal result')}</strong> ${escape(ideal)}<br>
     <strong>${t('Po nieudanym rollu', 'On a missed roll')}</strong>
@@ -272,6 +319,8 @@ function stepCard(step, i) {
       t('Zachowaj poprzednich dawców. Powtórz ten etap i odśwież import przed kolejnym runem.', 'Keep the earlier donors. Repeat this step and refresh the import before proceeding.')}</p>`)}
     ${step.keep.retain?.length ? details(t('Co odtworzyć z poprzedniego runu', 'What to reproduce from the previous run'),
       tags(step.keep.retain.map(spark)) + '<p>G1 · ' + escape(step.keep.overlap.map(id => state.races[id] ?? '#' + id).join(' · ')) + '</p>') : ''}
+    ${step.keep.overlap?.length && !step.keep.retain?.length ? '<p><strong>' + t('Cel G1', 'G1 targets') + '</strong> ' +
+      escape(step.keep.overlap.map(id => state.races[id] ?? '#' + id).join(' · ')) + '</p>' : ''}
     ${step.fallsAway?.length ? details(t('Wypadnie z tej gałęzi', 'Falls out of this branch'), '<ul>' +
       step.fallsAway.map(node => '<li>' + name(node) + (node.stillElsewhere ? ' <small>' + t('(aktywny z drugiej strony)', '(active on the other side)') + '</small>' : '') + ' · ' + escape(node.sparks.map(s => s.name + ' ' + s.stars + '★')
         .concat(node.wins.map(id => state.races[id])).filter(Boolean).join(', ')) + '</li>').join('') + '</ul>') : ''}
@@ -295,8 +344,8 @@ function home() {
     'no-trainee': t('Wczytaj dane konta', 'Import account data'),
   }[plan.status];
   const best = plan.compare?.[0];
-  const reason = plan.selection?.upgrade ? t('Przebudowa gałęzi wykorzystuje wskazaną parę rodziców. Kolejny etap wymaga odtworzenia pokazanych sparków i G1.',
-    'Rebuilding the branch uses the listed parents. The next step requires reproducing the listed sparks and G1 wins.') : {
+  const reason = plan.selection?.upgrade ? t('Przebudowa tej gałęzi poprawia prognozę rodowodu. Sprawdź warunek zachowania pierwszego runu przed kolejnym etapem.',
+    'Rebuilding this branch improves the projected lineage. Check the first run’s keep condition before proceeding.') : {
     final: t('Masz legalną parę z co najmniej 3★ docelowego dystansu. Setup startuje z wymaganymi aptitudes, a dodatkowy run infrastruktury nie jest potrzebny według tego kryterium.',
       'An eligible pair has at least 3★ in the target distance. The setup starts with the required aptitudes, so this readiness rule calls for no preparatory run.'),
     parent: best?.ready ? t('Masz działającą parę, ale próg 3★ osiąga dopiero z grandparentem. Ten run ma przenieść mocniejszy spark do bezpośredniego parenta i ułatwić kolejne rodowody.',
@@ -309,6 +358,8 @@ function home() {
         'The target aptitude starts below A. Check whether Inspiration can raise it before counting this career as a good farming attempt.'),
     grandparent: t('Dodatkowe pokolenie otwiera wyścigi Dirt w agendzie następnego parenta. To szansa na nowe wspólne G1 po wygraniu tych wyścigów.',
       'One extra generation opens Dirt races for the following parent. Winning them may add shared G1 results.'),
+    'great-grandparent': t('Najpierw zbuduj pradziadka, który poprawi setup dziadka.', 'Start with a great-grandparent who improves the grandparent setup.'),
+    'rebuild-parent': t('Powtórz parenta z lepszą parą dawców.', 'Rebuild the parent with better donors.'),
     blocked: t('Silnik nie znalazł krótkiej ścieżki z posiadanego rosteru. Zobacz kandydatów na dawców i wybierz inny profil lub sprawdź braki importu.',
       'The search found no short route from the imported roster. Review donors and try another target or check import coverage.'),
     'no-pair': t('Brak dwóch różnych postaci z rosteru, które można dobrać do tej trainee.', 'No two distinct characters in your roster can be paired for this trainee.'),
@@ -316,7 +367,7 @@ function home() {
   }[plan.status];
   const routeChoice = plan.routes?.length > 1 ? `<details class="panel"><summary>${t('Porównaj i wybierz ścieżkę', 'Compare and choose a route')}</summary>
     ${plan.routes.map(route => `<button type="button" class="button" data-plan-route="${escape(route.id)}" aria-pressed="${route.id === plan.selection.id}">
-      ${name(route.first)} · ${n(route.careers)} ${t('udanych karier', 'successful careers')}</button>`).join(' ')}
+      ${escape(roleName(route.status))} · ${name(route.first)} · ${n(route.careers)} ${t('udanych karier', 'successful careers')}${route.gain !== undefined ? ' · Δ ' + n(route.gain) : ''}</button>`).join(' ')}
     ${target.route ? `<button type="button" class="button" data-plan-route="">${t('Wróć do automatycznego wyboru', 'Use automatic choice')}</button>` : ''}</details>` : '';
   const side = plan.coverage ? `<aside class="panel"><h2>${t('Luki w rodowodach', 'Lineage coverage')}</h2>
     <small>${t('Dla wybranej trainee i stylu. Próg planera to 3★ dystansu + A/S na starcie.', 'For the selected trainee and style. Planner gate is distance 3★ plus A/S at setup.')}</small>
@@ -347,7 +398,7 @@ function home() {
       escape(row.surface + ' ' + row.distance), n(row.suitable) + ' / 3', n(row.rosterSize),
     ]))}
   </article>` : '';
-  const improvement = plan.branchUpgrade;
+  const improvement = plan.selection?.upgrade ?? plan.branchUpgrade;
   const branch = improvement ? `<article class="panel">
     <h2>${t('Gdzie ulepszyć rodowód', 'Where to improve the lineage')}</h2>
     <p>${t('Powtórz parenta', 'Rebuild parent')} ${name(improvement.parent)}
@@ -355,8 +406,18 @@ function home() {
     ${tags([chip(t('Δ rankingu', 'Score Δ') + ' +' + n(improvement.gain)), chip('Δ G1 ' + n(improvement.g1)),
       chip(t('Δ białych sparków', 'White spark Δ') + ' ' + n(improvement.white)), chip('Δ unique ' + n(improvement.green)),
       chip(plan.target.distance + ' ' + n(improvement.distanceStars) + '★')])}
-    <small>${t('Projekcja zakłada ponowne uzyskanie sparków i wygranych G1 obecnego parenta. Zmiana dziadka wymaga nowej kariery.',
-      'The projection assumes the current parent’s sparks and G1 wins can be rolled again. Updating the grandparent requires a new career.')}</small></article>` : '';
+    <small>${t('Projekcja zakłada odtworzenie wskazanych sparków i dostępnych w agendzie G1.',
+      'The projection assumes the listed sparks and scheduled G1 wins are reproduced.')}</small></article>` : '';
+  const farm = plan.farm ? `<article class="panel"><h2>${t('Komu przyda się ten parent', 'Who benefits from this parent')}</h2>
+    <small>${t('Porównanie z kandydatami z krótkiej listy. Zysk aptitudes może kosztować część affinity.',
+      'Compared with shortlisted candidates. Better aptitudes may trade off some affinity.')}</small>
+    ${plan.farm.beneficiaries.length ? table([t('Docelowa Uma', 'Target Uma'), t('Korzyść po udanym rollu', 'Benefit after a successful roll')],
+      plan.farm.beneficiaries.map(row => [name(row.trainee), (row.unlock ? t('Otwiera gotową parę', 'Unlocks an eligible pair') :
+        row.depth ? t('Daje 3★ dystansu na bezpośrednich parentach', 'Adds 3★ distance on direct parents') : '') +
+        (row.gain != null ? ' · ' + t('Δ rankingu', 'Score Δ') + ' ' + (row.gain >= 0 ? '+' : '') + n(row.gain) : '') +
+        ` <button type="button" class="button" data-plan-trainee="${row.trainee.id}">${t('Zaplanuj docelową Umę', 'Plan for this Uma')}</button>`])) :
+      '<p>' + t('Ten run może dostarczyć wybranego sparka. Dla sprawdzonych postaci silnik nie znalazł jeszcze wyraźnie lepszej pary.',
+        'This run can produce the selected spark. The search found no clearly stronger pair for the assessed trainees yet.') + '</p>'}</article>` : '';
   return `<div class="stack">
     <div class="hero ${first ? 'hero-with-art' : ''}"><div class="hero-copy"><span class="eyebrow">${demo ? t('DANE SYNTETYCZNE', 'SYNTHETIC DATA') : t('REKOMENDACJA NA TERAZ', 'NEXT BEST ACTION')}</span>
       <h1>${escape(action)}${first ? ' · ' + escape(first.trainee.name) : ''}</h1>
@@ -370,7 +431,8 @@ function home() {
       ${first ? visualAsset('trainee', first.trainee.cardId ?? first.trainee.id, first.trainee.name, 'hero-art') : ''}</div>
     ${plan.trainee?.provisional ? warning(t('Posiadanie trainee wynika z historii. Wczytaj card_data.json, aby potwierdzić.', 'Trainee ownership is inferred from history. Load card_data.json to confirm.')) : ''}
     ${state.variants.length ? splitControls() : ''}
-    <div class="layout"><div class="stack">${(plan.steps ?? []).map(stepCard).join('')}${routeChoice}${alternative}${accountSummary}${!plan.selection?.upgrade ? branch : ''}
+    <div class="layout"><div class="stack">${(plan.steps ?? []).map(stepCard).join('')}${routeChoice}${farm}${alternative}${accountSummary}${branch}
+      ${plan.target.purpose === 'account' && !demo ? '<div id="account-roadmap">' + roadmapCard(state.roadmap) + '</div>' : ''}
       ${!plan.steps?.length ? empty(t('Wybierz cel i sprawdź źródła danych w widoku Import.', 'Choose a target and check the Import view.')) : ''}</div>${side}</div>
   </div>`;
 }
@@ -417,13 +479,33 @@ function cards() {
         a.name.localeCompare(b.name)).map(card => `<article class="card-row" data-card-search="${escape([card.name, ...card.hints, ...card.events].join(' ').toLowerCase())}"
           data-card-type="${escape(card.type ?? '')}">${visualAsset('support', card.id, card.type ?? 'S', 'collection-art')}
           <div class="support-copy"><strong>${escape(card.name)}</strong>
-          <small>${escape(card.type ?? '—')} · Lv ${n(card.level)}${card.rarity && card.limitBreak != null ? '/' + n(({ 1: 20, 2: 25, 3: 30 })[card.rarity] + 5 * card.limitBreak) : ''} · LB ${n(card.limitBreak)}</small>
+          <small>${escape(card.type ?? '—')} · Lv ${n(card.level)}${card.cap ? '/' + n(card.cap) : ''} · LB ${n(card.limitBreak)}</small>
           ${activeDeck.has(card.id) ? chip(t('W bieżącym decku', 'In current deck'), 'green') : ''}
+          ${card.facts?.source ? details(t('Efekty na tym poziomie', 'Effects at this level'), '<p>' + escape(card.facts.source) + '</p>' +
+            tags(card.facts.effects.map(row => chip(row.name + ' ' + n(row.value)))) +
+            (card.facts.unique ? uniqueDescription(card.facts.unique) : '') +
+            (card.facts.hintStats.length ? '<p>' + t('Statystyki z hintu', 'Hint stats') + ' · ' +
+              escape(card.facts.hintStats.map(row => row.name + ' +' + n(row.value)).join(' · ')) + '</p>' : '')) : ''}
           ${details('Hints & Events', !card.hintsKnown ? warning(t('Brak pełnych danych o hintach z katalogu.', 'The catalog has incomplete hint data.')) :
             '<p>Hints · ' + escape(card.hints.join(' · ') || '—') + '</p><p>Events · ' + escape(card.events.join(' · ') || '—') + '</p>')}</div></article>`).join('')}</div>`}
     <div class="panel"><h2>${t('Posiadane warianty trainee', 'Owned trainee variants')}</h2>
     ${state.characters ? tags(state.variants.map(character => chip(fullName(character)))) :
       empty(t('Zaimportuj card_data.json, aby potwierdzić posiadanie wariantów.', 'Import card_data.json to confirm variant ownership.'))}</div></section>`;
+}
+
+function uniqueDescription(unique) {
+  const conditions = unique.effects.flatMap(effect => {
+    if (effect.type === 101 || effect.type === 102) return ['Bond ≥' + n(effect.value) + (effect.type === 102 ?
+      ' · ' + t('poza specjalizacją karty', 'outside the card’s specialty') : '')];
+    if (effect.type === 103 || effect.type === 105) return [effect.type === 103 ?
+      t('Liczba różnych typów kart', 'Distinct card types') + ' ≥' + n(effect.value) :
+      t('Bonus startowy zależy od liczby typów kart', 'Starting bonus scales with distinct card types')];
+    if (effect.type === 116) return [t('Bonus za kupione skille z odpowiedniej kategorii, maksymalnie', 'Bonus for learned skills of the specified category, capped at') +
+      ' ' + n(effect.value_3)];
+    return effect.type > 32 ? [t('Kod warunku', 'Condition code') + ' #' + n(effect.type)] : [];
+  });
+  return '<p>Unique · Lv ' + n(unique.level) + (unique.active ? '' : ' · ' + t('Jeszcze zablokowany', 'Locked at this level')) +
+    (conditions.length ? ' · ' + escape([...new Set(conditions)].join(' · ')) : '') + '</p>';
 }
 
 function artThumb(kind, id, eager = false) {
@@ -681,6 +763,31 @@ function insightFor(page, advice = state?.advice) {
 
 const aiSlot = page => '<div data-ai-advice="' + page + '">' + insightFor(page) + '</div>';
 
+function roadmapCard(roadmap) {
+  if (!roadmap) return '';
+  return `<section class="panel"><div class="inline-title"><h2>${t('Plan konta na 90 dni', '90-day account plan')}</h2>
+    ${chip(t('Cele do sprawdzenia', 'Projects to review') + ' ' + n(roadmap.pending))}</div>
+    ${roadmap.catalog !== state?.catalog?.version ? '<small>' + t('Zapisana analiza czeka na ponowne przeliczenie dla bieżącego katalogu.', 'The saved analysis is awaiting a review for the current catalog.') + '</small>' : ''}
+    ${roadmap.entries.map(({ goal, result }) => details((goal.name ? goal.name + ' · ' : '') + goal.profile +
+      (goal.date ? ' · ' + goal.date : ''), '<p><strong>' + escape(result.first ?? '—') + '</strong> · ' + n(result.careers) +
+      ' ' + t('udanych karier', 'successful careers') + (result.gain != null ? ' · Δ ' + n(result.gain) : '') + '</p>' +
+      (result.steps.length ? '<ol>' + result.steps.map(step => '<li>' + escape(roleName(step.role) + ' · ' + step.trainee) +
+        '<small> · ' + escape([step.scenario, step.keep && step.keep.spark + ' ' + step.keep.stars + '★',
+          step.aptitude && step.aptitude.name + ' ' + step.aptitude.old + ' → ' + step.aptitude.next].filter(Boolean).join(' · ')) + '</small>' +
+        (step.matchingDeck?.matching ? '<small> · ' + t('Zapisane runy tej trainee w scenariuszu z tym zestawem ID', 'Saved runs for this trainee, scenario and card IDs') + ' ' + n(step.matchingDeck.matching) +
+          ' · ' + t('nieznane historyczne poziomy i tryb', 'historical levels and mode unknown') + '</small>' : '') +
+        (step.upgrades?.length ? '<ul>' + step.upgrades.map(upgrade => '<li>' + escape(upgrade.name) + ' · Lv ' + n(upgrade.level) + ' → ' + n(upgrade.cap) +
+          ' · ' + escape(upgrade.change.map(row => row.name + ' +' + n(row.value)).join(' · ')) +
+          (upgrade.unlocksUnique ? ' · Unique' : '') + '</li>').join('') + '</ul>' : '') + '</li>').join('') + '</ol>' :
+        warning(t('Brakuje działającego setupu dla tego celu.', 'A usable setup is missing for this goal.'))) +
+      (result.beneficiaries?.length ? '<p>' + t('Potencjalne zastosowania', 'Possible beneficiaries') + ' · ' +
+        escape(result.beneficiaries.map(row => row.trainee + (row.gain != null ? ' Δ ' + n(row.gain) : '')).join(' · ')) + '</p>' : ''))).join('')}
+    ${roadmap.watch.length ? details(t('Obserwowane terminy z JP', 'JP dates to watch'),
+      '<ul>' + roadmap.watch.map(row => '<li>' + escape([row.date, row.name, row.profile].join(' · ')) + '</li>').join('') + '</ul>' +
+      '<small>' + t('Przewidywane terminy Global na podstawie JP.', 'Estimated Global dates based on JP.') + '</small>') : ''}
+  </section>`;
+}
+
 function studyReadout() {
   if (!study) return empty(t('Łączenie z lokalnym AI…', 'Connecting to the local AI…'));
   const phases = {
@@ -689,6 +796,7 @@ function studyReadout() {
     running: t('Gotowy do kolejnej próby', 'Ready for the next trial'), paused: t('Wstrzymano', 'Paused'),
     interpreting: t('Oceniam wynik prób', 'Interpreting the trials'),
     'reading-master': t('Sprawdzam rekordy klienta Steam', 'Reviewing Steam client records'),
+    roadmap: t('Analizuję długoterminowy cel konta', 'Reviewing a long-term account goal'),
     retry: t('Ponowię próbę', 'Retry scheduled'), unavailable: t('GlobalSim niedostępny', 'GlobalSim unavailable'),
     'waiting-data': t('Czekam na katalog Global', 'Waiting for the Global catalog'),
     'queue-empty': t('Kolejka prób jest pusta', 'No new trials in the queue'),
@@ -726,11 +834,13 @@ function studyReadout() {
       ${study.status === 'unavailable' ? 'disabled' : ''}>${study.status === 'paused' ? 'Resume' : 'Pause'}</button>
   </section>
   ${insightFor('plan', study.advice)}
+  ${roadmapCard(study.roadmap)}
   ${c ? `<section class="panel"><h2>${t('Pokrycie danych', 'Data coverage')}</h2>
     <p>${escape(c.source ?? c.catalog)} · Steam ${escape(c.build ?? '—')} · ${n(c.tableCount)} ${t('tabel', 'tables')}</p>
     <p>${n(c.master.card_data)} ${t('wariantów', 'outfits')} · ${n(c.master.support_card_data)} Support Cards ·
       ${n(c.master.skill_data)} Skills · ${n(c.master.succession_factor)} Factors</p>
     <p>${n(c.matched)} ${t('nazwanych skilli z katalogu ma definicję w GlobalSim.', 'named catalog skills have a GlobalSim definition.')}</p>
+    <p>${n(c.supportEffects)} ${t('kart Global z efektami odczytanymi z Steam.', 'Global cards with effects read from Steam.')}</p>
     <small>${t('Wiedza obejmuje rekordy dostępne lokalnie. Simulacja wymaga obsługiwanej wersji warunków i efektów.',
       'Knowledge is grounded in locally available records. Simulation requires supported conditions and effects.')}</small></section>` : ''}
   <section class="panel"><h2>${t('Przebieg badań', 'Research activity')}</h2><ol class="study-log">
@@ -748,6 +858,8 @@ function studyReadout() {
         escape(themes[item.reason] ?? item.reason) + '</strong><p>' + experiment(item) + '</p></li>';
       if (kind === 'advice') return '<li><time>' + escape(ymd(at)) + '</time><strong>' + t('Wybór dla konta', 'Account choice') +
         '</strong><p>' + escape(item.trainee + ' · ' + roleName(item.choice)) + '</p></li>';
+      if (kind === 'roadmap') return '<li><time>' + escape(ymd(at)) + '</time><strong>' + t('Przeliczono cel długoterminowy', 'Long-term goal evaluated') +
+        '</strong><p>' + escape(item.name + ' · ' + item.profile) + '</p></li>';
       if (kind === 'priority') return '<li><time>' + escape(ymd(at)) + '</time><strong>' + t('Priorytet od Ciebie', 'Owner priority') +
         '</strong><p>' + escape(item.text) + '</p></li>';
       if (kind === 'source') return '<li><time>' + escape(ymd(at)) + '</time><strong>Qwen · Steam master.mdb</strong><p>' +
@@ -771,7 +883,8 @@ function studyView() {
     <form class="panel filters" id="study-search-form">
       ${field(t('Szukaj w historii', 'Search history'), input('study-find', studyQuery.find, 'search', 'maxlength="100"'))}
       ${field(t('Typ wpisu', 'Entry type'), select('study-kind', [['', t('Wszystkie', 'All')], ['finding', t('Pomiary', 'Measurements')],
-        ['decision', t('Hipotezy', 'Hypotheses')], ['source', t('Dane gry', 'Game data')], ['advice', t('Rady', 'Advice')]], studyQuery.kind))}
+        ['decision', t('Hipotezy', 'Hypotheses')], ['source', t('Dane gry', 'Game data')], ['advice', t('Rady', 'Advice')],
+        ['roadmap', t('Plan konta', 'Account plan')]], studyQuery.kind))}
       ${field(t('Wpisy', 'Entries'), select('study-limit', values([16, 40, 120]), studyQuery.limit))}
       <button class="button">${t('Filtruj', 'Filter')}</button></form>
     <div class="stack" id="study-readout">${studyReadout()}</div></section>`;
@@ -914,7 +1027,9 @@ function artStatus(info = state.gameArt) {
     'unsupported-header': t('Format nagłówka', 'Header format'), 'texture-missing': t('Brak tekstury', 'Missing texture'),
     'texture-unreadable': t('Odczyt tekstury', 'Texture read'), 'bundle-unreadable': t('Odczyt pakietu', 'Bundle read') });
   const coverage = info?.coverage;
-  return `<p id="art-status-label">${escape(label)}</p>${coverage ? table([t('Typ', 'Type'), t('Na dysku', 'On disk'),
+  return `${info?.public ? `<p>${t('GameTora · lokalnie zapisane obrazy', 'GameTora · images in local cache')} <strong>${n(info.public.cached)}</strong> ·
+      <a href="https://gametora.com/umamusume" target="_blank" rel="noopener noreferrer">GameTora</a> · © Cygames</p>` : ''}
+    <p id="art-status-label">Steam · ${escape(label)}</p>${coverage ? table([t('Typ', 'Type'), t('Na dysku', 'On disk'),
     t('Gotowe', 'Ready'), t('Błędy odczytu pakietów', 'Bundle read failures')],
   [['trainee', t('Portrety', 'Portraits')], ['support', t('Karty', 'Cards')], ['skill', t('Ikony skilli', 'Skill icons')]].map(([key, title]) => {
     const row = coverage[key];
@@ -978,6 +1093,11 @@ function futurePage() {
   const timeline = list => table(names, list.map(row => [escape(row.name), escape(row.jpStart ?? '—'), escape(row.estimatedStart ?? '—')]));
   const courses = new Map(state.courses.map(course => [course.id, course]));
   return `<section class="stack"><h1>${t('Kalendarz i zawartość JP', 'Calendar & JP content')}</h1>
+    ${state.japan ? `<article class="panel"><div class="inline-title"><h2>${t('Wydane na JP', 'Released in JP')} · ${escape(state.japan.date)}</h2>
+      <a class="button" href="#tiers">${t('Tier lista kart', 'Support tiers')}</a></div>
+      <div class="metrics">${metric(t('Warianty trainee', 'Trainee variants'), state.japan.characters)}
+      ${metric('Support Cards', state.japan.supports)}${metric(t('Skille z przypisanym źródłem', 'Skills with a linked source'), state.japan.skills)}
+      ${metric(t('Scenariusze', 'Scenarios'), state.japan.scenarios)}</div></article>` : ''}
     <article class="panel"><h2>${t('Nadchodzące Champions Meeting Global', 'Upcoming Global Champions Meeting')}</h2>
       ${upcoming.length ? table(['Champions Meeting', 'Round 1', t('Tor', 'Course')], upcoming.map(row => [
         escape(row.name), escape(row.startAt ? ymd(row.startAt) : row.start), escape(courses.get(row.courseId)?.name ?? '—'),
@@ -1027,10 +1147,15 @@ async function loadPlan(background = false) {
   if (!['plan', 'lineage'].includes(active())) return render();
   if (!plan && !background) render();
   $('#view').setAttribute('aria-busy', 'true');
-  const next = await post('plan');
+  let next;
+  try { next = await post('plan'); }
+  catch (error) {
+    if (current === serial) $('#view').setAttribute('aria-busy', 'false');
+    throw error;
+  }
   if (current !== serial) return;
   plan = next;
-  if (next.trainee) target.traineeId = next.trainee.id;
+  if (next.trainee && target.purpose !== 'parent') target.traineeId = next.trainee.id;
   if (!background) return render();
   preserveView('#view', views[active()]());
   $('#view').setAttribute('aria-busy', 'false');
@@ -1053,7 +1178,7 @@ async function refreshState(reset = false, draw = true) {
 
 const showError = error => status(error.message, true);
 const targetKeys = ['purpose', 'traineeId', 'style', 'surface', 'distance', 'focus', 'courseId', 'eventId', 'scenarioId', 'sparkTarget',
-  'minimumStars', 'prioritySkillId', 'borrowId', 'borrowLevel', 'borrowLB'];
+  'minimumStars', 'parentingFocus', 'prioritySkillId', 'borrowId', 'borrowLevel', 'borrowLB'];
 document.addEventListener('change', event => {
   const key = event.target.id;
   if (key === 'tier-scope') {
@@ -1083,6 +1208,7 @@ document.addEventListener('change', event => {
     const choice = plan.overview.choice;
     target = { ...target, ...choice, courseId: plan.target.courseId ?? '', eventId: choice.eventId ?? '' };
   }
+  if (key === 'purpose' && event.target.value === 'parent') delete target.traineeId;
   target[key] = event.target.value;
   if (['distance', 'surface'].includes(key)) target.courseId = target.eventId = '';
   if (key === 'courseId') target.eventId = '';
@@ -1092,8 +1218,11 @@ document.addEventListener('change', event => {
     if (course) Object.assign(target, { courseId: course.id, distance: course.distance, surface: course.surface, focus: 'Champions Meeting' });
   }
   if (key === 'borrowId') {
-    target.borrowLevel ??= $('#borrowLevel').value;
-    target.borrowLB ??= $('#borrowLB').value;
+    const card = state.borrowOptions.find(row => row.id === Number(target.borrowId));
+    if (card) {
+      target.borrowLB = 4;
+      target.borrowLevel = ({ 1: 20, 2: 25, 3: 30 })[card.rarity] + 20;
+    }
   }
   compared = evaluated = null;
   loadPlan().catch(showError);
@@ -1125,7 +1254,16 @@ document.addEventListener('input', event => {
 document.addEventListener('error', event => {
   if (event.target.matches?.('img[data-art]')) event.target.hidden = true;
 }, true);
+document.addEventListener('load', event => {
+  if (event.target.matches?.('img[data-art]')) event.target.dataset.loaded = '';
+}, true);
 document.addEventListener('click', event => {
+  const planTrainee = event.target.closest('[data-plan-trainee]');
+  if (planTrainee) {
+    target = { ...target, purpose: 'target', traineeId: planTrainee.dataset.planTrainee, route: null };
+    loadPlan().catch(showError);
+    return;
+  }
   if (event.target.dataset.analysisView) { analysisView = event.target.dataset.analysisView; render(); }
   if (event.target.dataset.lineageVeteran) { pairDraft.a1 = event.target.dataset.lineageVeteran; location.hash = 'lineage'; }
   const parentSlot = event.target.closest('[data-parent-slot]');
@@ -1351,12 +1489,14 @@ setInterval(async () => {
     const old = state.snapshot;
     const artChanged = state.gameArt?.build !== next.gameArt?.build || state.gameArt?.revision !== next.gameArt?.revision;
     const artStatusChanged = JSON.stringify(next.gameArt) !== JSON.stringify(state.gameArt);
-    const dataChanged = old?.boot !== next.snapshot.boot || old?.catalog !== next.snapshot.catalog || old?.imported !== next.snapshot.imported ||
+    const dataChanged = old?.boot !== next.snapshot.boot || old?.catalog !== next.snapshot.catalog || old?.japan !== next.snapshot.japan || old?.imported !== next.snapshot.imported ||
       JSON.stringify(next.issues) !== JSON.stringify(state.issues);
     state.live = next.live;
     state.gameArt = next.gameArt;
     state.runtime = next.runtime;
     state.snapshot = next.snapshot;
+    state.roadmap = next.roadmap;
+    if (old?.roadmap !== next.snapshot.roadmap && $('#account-roadmap')) preserveView('#account-roadmap', roadmapCard(next.roadmap));
     if (state.advice?.at !== next.advice?.at) {
       state.advice = next.advice;
       document.querySelectorAll('[data-ai-advice]').forEach(node => { node.innerHTML = insightFor(node.dataset.aiAdvice); });

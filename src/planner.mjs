@@ -1,8 +1,7 @@
 import { createHash } from 'node:crypto';
 import { APTITUDES, DISTANCES, GRADES, STYLES, SURFACES, available, integer, round } from './catalog.mjs';
 import { assessVeteran, comparePair, coverage, rankPairs, roleScores } from './lineage.mjs';
-import { careerSetup, makeAgenda } from './career.mjs';
-import { chooseScenario } from './scenario.mjs';
+import { careerSetup, makeAgenda, selectAgenda, supportLevelCap } from './career.mjs';
 import { accountOpportunity } from './account-plan.mjs';
 
 const emptyRaceEvidence = () => ({ status: 'projected', wins: [] });
@@ -45,6 +44,49 @@ function recipe(role, pink, stars, overlap = [], blue = []) {
   return { role, pink, stars, overlap, blue, idealStars: pink ? 3 : null };
 }
 
+const startA = (pair, aptitude) => ['A', 'S'].includes(pair.inherited.aptitudes[aptitude]);
+const paired = (trainee, left, right, target, catalog) => ({ ...comparePair(trainee, left, right, target, catalog), left, right });
+const farmingStat = target => ['Medium', 'Long'].includes(target.distance) ? 'Stamina' : 'Power';
+const farmingSparks = (variant, pink, stars, target, catalog) => [projectSpark(pink, stars, catalog),
+  { kind: 'blue', target: farmingStat(target), name: farmingStat(target), stars: 2, projected: true }, ...greenSpark(variant, catalog)];
+
+function bestFarm(account, variants, pool, target, catalog, forced) {
+  const pink = target.sparkTarget ?? target.distance;
+  const shortlist = topDonors(pool, target, catalog, 'grandparent', 18);
+  const slots = topDonors(pool, target, catalog, 'parent', 10);
+  const recipients = variants.filter(variant => GRADES.indexOf(variant.aptitudes[target.style]) >= GRADES.indexOf('B') &&
+    [target.surface, target.distance].every(aptitude => GRADES.indexOf(variant.aptitudes[aptitude]) >= GRADES.indexOf('C')))
+    .map(variant => ({ variant, baseline: rankPairs(variant, shortlist, target, catalog, 1)[0] }));
+  let best = null;
+  for (const variant of forced ? [forced] : variants) {
+    const pair = rankPairs(variant, forced ? pool : shortlist, target, catalog, 1, pink)[0];
+    if (!pair) continue;
+    const intendedWins = [...new Set([...pair.slots.slice(0, 2), ...slots].flatMap(run => run.raceEvidence.wins))];
+    const { agenda, wins } = projectGoals(variant, pair, account, target, catalog, intendedWins);
+    const projection = { ...node(variant, farmingSparks(variant, pink, target.minimumStars, target, catalog), pair, 1),
+      raceEvidence: { status: 'projected', wins } };
+    const beneficiaries = recipients.filter(({ variant: recipient }) => recipient.charaId !== variant.charaId)
+      .flatMap(({ variant: recipient, baseline }) => {
+        const proposals = slots.filter(mate => mate.charaId !== variant.charaId && mate.charaId !== recipient.charaId)
+          .map(mate => paired(recipient, projection, mate, target, catalog)).filter(result => !result.errors.length)
+          .sort((a, b) => Number(b.ready) - Number(a.ready) || b.score - a.score);
+        const result = proposals[0];
+        if (!result || (baseline?.ready && !result.ready)) return [];
+        const unlock = result.ready && !baseline?.ready;
+        const gain = baseline ? round(result.score - baseline.score) : null;
+        const depth = result.ready && result.directDistanceStars >= 3 && (baseline?.directDistanceStars ?? 0) < 3;
+        return unlock || depth || gain >= 1 ? [{ trainee: recipient, gain, unlock, depth }] : [];
+      }).sort((a, b) => Number(b.unlock) - Number(a.unlock) || (b.gain ?? 0) - (a.gain ?? 0));
+    const score = beneficiaries.reduce((sum, row) => sum + (row.unlock ? 12 : row.depth ? 5 : 0) + Math.max(0, Math.min(20, row.gain ?? 0)), 0) +
+      pair.score * .15 + (agenda.available ? 8 : 0) - agenda.blocked.length * 4;
+    const eligible = startA(pair, pink);
+    if (!best || Number(eligible) > Number(best.eligible) || (eligible === best.eligible && score > best.score)) {
+      best = { variant, pair, eligible, score, wins, beneficiaries: beneficiaries.slice(0, 5) };
+    }
+  }
+  return best;
+}
+
 const topDonors = (pool, target, catalog, role, count) => pool.map(run => ({ run, score: roleScores(run, target, catalog)[role] }))
   .sort((a, b) => b.score - a.score).slice(0, count).map(entry => entry.run);
 
@@ -55,18 +97,17 @@ function bestParentProject(final, variants, pool, target, catalog, account) {
   for (const variant of variants.filter(v => v.charaId !== final.charaId)) {
     const possible = GRADES.indexOf(variant.aptitudes[target.distance]) + 4 >= GRADES.indexOf('A');
     if (!possible) continue;
-    const scenario = chooseScenario(account, variant, target, catalog);
-    const choice = { ...scenario, prioritizeSS: scenario.reason !== 'calendar' };
     const pairs = rankPairs(variant, donorPool, target, catalog, 3);
     for (const pair of pairs) {
       if (pair.inherited.aptitudes[target.distance] !== 'A') continue;
       const projection = node(variant, [projectSpark(target.distance, 3, catalog), ...greenSpark(variant, catalog)], pair, 1);
+      const sharedWins = [...new Set(pair.slots.slice(0, 2).flatMap(run => run.raceEvidence.wins))];
+      const { agenda, scenario } = selectAgenda(variant, pair.inherited, account, target, catalog, 'auto', 'parent', sharedWins);
+      const choice = { ...scenario, prioritizeSS: agenda.prioritizeSS };
       for (const mate of mates) {
         const finalPair = comparePair(final, projection, mate, target, catalog);
         if (finalPair.errors.length || !finalPair.ready) continue;
         const setup = { ...finalPair, left: projection, right: mate };
-        const sharedWins = [...new Set(pair.slots.slice(0, 2).flatMap(run => run.raceEvidence.wins))];
-        const agenda = makeAgenda(variant, pair.inherited, catalog, target, 'auto', sharedWins, choice);
         const score = finalPair.score + pair.score * 0.1 + (agenda.potentialSharedG1.length * 1.2) - agenda.blocked.length * 8;
         if (!best || score > best.score) best = { variant, pair, projection, setup, score, agenda, choice };
       }
@@ -109,90 +150,126 @@ function bestGrandparentProject(final, variants, pool, target, catalog, parent) 
   return best;
 }
 
-function branchUpgrade(trainee, pair, pool, target, catalog) {
-  const donors = topDonors(pool, target, catalog, 'grandparent', 18);
-  let best;
-  for (const [side, parent] of [pair.left, pair.right].entries()) {
-    for (const [slot, current] of (parent.branch ?? [null, null]).entries()) {
-      for (const donor of donors) {
-        if (donor.key === current?.key || donor.charaId === parent.charaId) continue;
-        const branch = [...(parent.branch ?? [null, null])];
-        branch[slot] = donor;
-        const projected = { ...parent, branch };
-        const comparison = comparePair(trainee, side ? pair.left : projected, side ? projected : pair.right, target, catalog);
-        const gain = round(comparison.score - pair.score);
-        if (comparison.errors.length || !comparison.ready || gain < 1 || (best && gain <= best.gain)) continue;
-        best = { gain, side, parent, current, donor, slot: slot + 1, g1: comparison.relation.g1Points - pair.relation.g1Points,
-          white: round(comparison.breakdown.white - pair.breakdown.white), green: round(comparison.breakdown.green - pair.breakdown.green),
-          distanceStars: comparison.inherited.pink[target.distance] ?? 0 };
+function projectGoals(trainee, pair, account, target, catalog, desiredWins) {
+  const { agenda } = selectAgenda(trainee, pair.inherited, account, target, catalog, 'auto', 'parent', desiredWins, desiredWins);
+  return { agenda, wins: agenda.races.filter(row => row.race && !agenda.blocked.includes(row) && desiredWins.includes(row.race.id))
+    .map(row => row.race.id) };
+}
+
+function donorProjects(final, variants, pool, account, target, catalog, goal) {
+  const source = topDonors(pool, target, catalog, 'donor', 12);
+  const candidates = variants.filter(row => row.charaId !== final.charaId)
+    .sort((a, b) => GRADES.indexOf(b.aptitudes[goal]) - GRADES.indexOf(a.aptitudes[goal])).slice(0, 14);
+  const pairs = candidates.map(trainee => ({ trainee, pair: rankPairs(trainee, source, target, catalog, 1, goal)[0] }))
+    .filter(row => row.pair);
+  const roleTarget = SURFACES.includes(goal) ? { ...target, surface: goal } : target;
+  const desiredWins = [...new Set(source.flatMap(run => run.raceEvidence.wins))];
+  const project = (trainee, pair, role, before = []) => {
+    const wins = role === 'grandparent' ? projectGoals(trainee, pair, account, roleTarget, catalog, desiredWins).wins : [];
+    const keep = { ...recipe(role, goal, 2, wins, [farmingStat(target)]), blueStars: 2 };
+    const projection = node(trainee, farmingSparks(trainee, goal, keep.stars, target, catalog), pair, role);
+    projection.raceEvidence.wins = wins;
+    return { projection, before: [...before, { role, trainee, pair, keep, target: roleTarget }] };
+  };
+  const viable = row => startA(row.pair, goal) && projectGoals(row.trainee, row.pair, account, roleTarget, catalog, []).agenda.available;
+  const baseline = pairs.filter(viable);
+  const grandparents = baseline.map(({ trainee, pair }) => project(trainee, pair, 'grandparent'));
+  const foundations = baseline.map(({ trainee, pair }) => project(trainee, pair, 'great-grandparent'));
+  for (const { trainee, pair } of pairs) {
+    const original = projectGoals(trainee, pair, account, roleTarget, catalog, []);
+    let best;
+    for (const first of foundations) {
+      if (first.projection.charaId === trainee.charaId) continue;
+      for (const mate of source.slice(0, 7)) {
+        if ([trainee.charaId, first.projection.charaId].includes(mate.charaId)) continue;
+        const supported = paired(trainee, first.projection, mate, roleTarget, catalog);
+        if (supported.errors.length || !startA(supported, goal)) continue;
+        const next = projectGoals(trainee, supported, account, roleTarget, catalog, []);
+        if (!next.agenda.available || next.agenda.blocked.length > original.agenda.blocked.length) continue;
+        const originalWins = new Set(original.agenda.optional.map(row => row.race.id));
+        const opened = next.agenda.optional.filter(row => !originalWins.has(row.race.id) &&
+          (GRADES.indexOf(pair.inherited.aptitudes[row.race.surface]) < GRADES.indexOf('B') ||
+           GRADES.indexOf(pair.inherited.aptitudes[row.race.distance]) < GRADES.indexOf('B'))).map(row => row.race);
+        if (startA(pair, goal) && !opened.length) continue;
+        const score = supported.score + opened.length * 3 - next.agenda.blocked.length * 8;
+        if (!best || score > best.score) best = { score, supported, first, opened,
+          aptitude: startA(pair, goal) ? null : { name: goal, old: pair.inherited.aptitudes[goal], next: supported.inherited.aptitudes[goal] } };
+      }
+    }
+    if (best) {
+      const start = best.first.before[0];
+      grandparents.push(project(trainee, best.supported, 'grandparent', [{ ...start, unlocked: best.opened, aptitude: best.aptitude }]));
+    }
+  }
+  return grandparents;
+}
+
+function upgradeRoutes(final, current, variants, pool, account, target, catalog, borrow) {
+  const existing = topDonors(pool, target, catalog, 'grandparent', 18).map(projection => ({ projection, before: [] }));
+  const goals = new Set([target.distance, target.surface, 'Dirt']);
+  if (!startA(current, target.style)) goals.add(target.style);
+  const donors = [...existing, ...[...goals].flatMap(goal => donorProjects(final, variants, pool, account, target, catalog, goal))];
+  const byKey = new Map(pool.map(row => [row.key, row]));
+  const routes = new Map();
+  for (const [side, parent] of [current.left, current.right].entries()) {
+    const trainee = variants.find(row => row.id === parent.cardId);
+    if (!trainee) continue;
+    const originalPink = parent.sparks.find(spark => spark.kind === 'pink');
+    const pink = originalPink?.target ?? target.distance;
+    const before = parent.branch ?? [null, null];
+    for (const [slot, old] of before.entries()) {
+      const retainedMate = byKey.get(before[1 - slot]?.key);
+      const mates = retainedMate ? [retainedMate] : existing.slice(0, 7).map(row => row.projection);
+      for (const { projection: donor, before: preparation } of donors) {
+        if (donor.key === old?.key || donor.charaId === parent.charaId) continue;
+        const id = ['branch', 'new-grandparent', 'foundation'][preparation.length];
+        for (const mate of mates) {
+          if ([trainee.charaId, donor.charaId].includes(mate.charaId)) continue;
+          const pair = paired(trainee, donor, mate, target, catalog);
+          if (pair.errors.length || !startA(pair, pink)) continue;
+          const otherParent = side ? current.left : current.right;
+          const desiredWins = [...new Set([...parent.raceEvidence.wins, ...donor.raceEvidence.wins, ...mate.raceEvidence.wins, ...otherParent.raceEvidence.wins])];
+          const plannedWins = projectGoals(trainee, pair, account, target, catalog, desiredWins);
+          if (!plannedWins.agenda.available) continue;
+          const retain = parent.sparks.filter(spark => spark.kind !== 'unknown');
+          const factors = retain.length ? retain : farmingSparks(trainee, pink, 2, target, catalog);
+          const replacement = { ...node(trainee, factors, pair, 1), raceEvidence: { status: 'projected', wins: plannedWins.wins } };
+          const projectedPair = paired(final, side ? current.left : replacement, side ? replacement : current.right, target, catalog);
+          const gain = round(projectedPair.score - current.score);
+          if (projectedPair.errors.length || !projectedPair.ready || (current.ready && gain < 1 + preparation.length * 2)) continue;
+          const score = gain - plannedWins.agenda.blocked.length * 8;
+          const list = routes.get(id) ?? [];
+          list.push({ score, id, pair, projectedPair, gain, preparation, trainee, parent, donor, old, slot,
+            pink, originalPink, retain, wins: plannedWins.wins });
+          list.sort((a, b) => b.score - a.score);
+          routes.set(id, list.slice(0, 3));
+        }
       }
     }
   }
-  return best ?? null;
-}
-
-function upgradeRoutes(final, current, branch, foundation, variants, pool, account, target, catalog, borrow) {
-  if (!branch) return [];
-  const rebuilding = variants.find(variant => variant.id === branch.parent.cardId);
-  if (!rebuilding) return [];
-  const parents = branch.parent.branch.map(parent => pool.find(run => run.key === parent?.key));
-  const keepRun = run => {
-    const pink = run.sparks.find(spark => spark.kind === 'pink');
-    return { ...recipe('rebuild-parent', pink?.target ?? target.distance, pink?.stars ?? 3),
-      retain: run.sparks, overlap: run.raceEvidence.wins };
-  };
-  const branchKeep = keepRun(branch.parent);
-  const finalKeep = recipe('final', null, null);
-  const prepare = (donor, firstSteps = []) => {
-    const rebuildParents = parents.map((parent, i) => i + 1 === branch.slot ? donor : parent);
-    if (rebuildParents.some(parent => !parent)) return null;
-    const [left, right] = rebuildParents;
-    const pair = { ...comparePair(rebuilding, left, right, target, catalog), left, right };
-    if (pair.errors.length) return null;
-    const projected = { ...node(rebuilding, branch.parent.sparks, pair, 1), raceEvidence: {
-      status: 'projected', wins: branch.parent.raceEvidence.wins,
-    } };
-    const finalLeft = branch.side ? current.left : projected;
-    const finalRight = branch.side ? projected : current.right;
-    const projectedPair = { ...comparePair(final, finalLeft, finalRight, target, catalog), left: finalLeft, right: finalRight };
-    if (projectedPair.errors.length || !projectedPair.ready) return null;
-    const rebuild = step('rebuild-parent', rebuilding, pair, branchKeep, account, target, catalog, borrow);
-    if (!rebuild.modes.auto.actionable && !rebuild.modes.manual.actionable) return null;
-    rebuild.fallsAway = missingFrom(pair.slots.slice(2), projectedPair.slots.map(slot => slot?.key));
-    const finish = step('final', final, projectedPair, finalKeep, account, target, catalog, borrow);
-    if (!finish.modes.auto.actionable && !finish.modes.manual.actionable) return null;
-    const steps = [...firstSteps, rebuild, finish];
-    return { id: firstSteps.length ? 'foundation' : 'branch', status: firstSteps.length ? 'great-grandparent' : 'rebuild-parent',
-      steps, projectedPair, careers: steps.length, gain: round(projectedPair.score - current.score), upgrade: branch };
-  };
-  const direct = prepare(branch.donor);
-  if (!foundation) return [direct].filter(Boolean);
-  const [left, right] = foundation.ggp;
-  const pair = { ...comparePair(foundation.trainee, left, right, target, catalog), left, right };
-  const keep = keepRun(branch.donor);
-  const first = step('great-grandparent', foundation.trainee, pair, keep, account, target, catalog, borrow);
-  if (!first.modes.auto.actionable && !first.modes.manual.actionable) return [direct].filter(Boolean);
-  const rebuiltDonor = { ...node(foundation.trainee, branch.donor.sparks, pair, 2), raceEvidence: {
-    status: 'projected', wins: branch.donor.raceEvidence.wins,
-  } };
-  first.fallsAway = missingFrom(pair.slots.slice(0, 2), []);
-  return [direct, prepare(rebuiltDonor, [first])].filter(Boolean);
-}
-
-function foundationUpgrade(branch, variants, pool, target, catalog) {
-  if (!branch) return null;
-  const trainee = variants.find(row => row.id === branch.donor.cardId);
-  if (!trainee) return null;
-  const candidates = topDonors(pool, target, catalog, 'donor', 16);
-  const options = rankPairs(trainee, candidates, target, catalog, 3, target.distance);
-  const pair = options.find(row => ['A', 'S'].includes(row.inherited.aptitudes[target.distance]) &&
-    ['A', 'S'].includes(row.inherited.aptitudes[target.surface]));
-  if (!pair) return null;
-  const g1 = pair.relation.g1.filter(link => link.link.includes(1) || link.link.includes(2))
-    .reduce((sum, link) => sum + link.races.length, 0);
-  const keep = [target.distance, ...(['Medium', 'Long'].includes(target.distance) ? ['Stamina'] : ['Speed'])];
-  return { trainee, ggp: [pair.left, pair.right], g1, keep, careers: 3,
-    parent: branch.parent, current: branch.current, projected: true, startingAptitudes: pair.inherited.aptitudes };
+  return [...routes.values()].flatMap(options => {
+    for (const route of options) {
+      const { id, projectedPair, gain, preparation, parent, donor, old, slot, pink, originalPink, retain, wins } = route;
+      const improvement = { gain, parent, current: old, donor, slot: slot + 1, g1: projectedPair.relation.g1Points - current.relation.g1Points,
+        white: round(projectedPair.breakdown.white - current.breakdown.white), green: round(projectedPair.breakdown.green - current.breakdown.green),
+        distanceStars: projectedPair.inherited.pink[target.distance] ?? 0 };
+      const required = [...preparation, { role: 'rebuild-parent', trainee: route.trainee, pair: route.pair, target,
+        keep: { ...recipe('rebuild-parent', pink, originalPink?.stars ?? 2, wins), retain } },
+      { role: 'final', trainee: final, pair: projectedPair, target, keep: recipe('final', null, null) }];
+      const finalSlots = projectedPair.slots.map(row => row?.key);
+      const steps = required.map((entry, i) => {
+        const action = step(entry.role, entry.trainee, entry.pair, entry.keep, account, entry.target, catalog, borrow);
+        action.unlocked = entry.unlocked;
+        action.unlocksAptitude = entry.aptitude;
+        if (i < required.length - 1) action.fallsAway = missingFrom(entry.pair.slots.slice(entry.role === 'rebuild-parent' ? 2 : 0), finalSlots)
+          .filter(row => !row.stillElsewhere);
+        return action;
+      });
+      if (steps.some(action => !action.modes.auto.actionable && !action.modes.manual.actionable)) continue;
+      return [{ id, status: steps[0].role, steps, careers: steps.length, projectedPair, gain, upgrade: improvement }];
+    }
+    return [];
+  }).sort((a, b) => b.gain / (b.careers - 1) - a.gain / (a.careers - 1));
 }
 
 export function normalizeTarget(input, catalog) {
@@ -208,6 +285,7 @@ export function normalizeTarget(input, catalog) {
     courseId: course?.id ?? null,
     scenarioId: integer(input.scenarioId),
     purpose: ['account', 'parent'].includes(input.purpose) ? input.purpose : 'target',
+    parentingFocus: input.parentingFocus === 'affinity' ? 'affinity' : 'ss',
     sparkTarget: APTITUDES.includes(input.sparkTarget) ? input.sparkTarget : null,
     minimumStars: [1, 2, 3].includes(integer(input.minimumStars)) ? integer(input.minimumStars) : 2,
     event: event ?? null,
@@ -221,20 +299,22 @@ export function recommend(account, input, catalog) {
   const variants = eligibleTrainees(account, catalog);
   const overview = target.purpose === 'account' ? accountOpportunity(account, variants, catalog, target.style) : null;
   if (overview?.choice) target = normalizeTarget({ ...input, eventId: null, courseId: null, traineeId: null, ...overview.choice }, catalog);
+  const pool = account.runs.filter(run => run.selection === 'owned' && run.presence !== 'historical' &&
+    available(catalog.characters[run.cardId], catalog));
+  const explicit = variants.find(variant => variant.id === target.traineeId);
+  const farm = target.purpose === 'parent' ? bestFarm(account, variants, pool, target, catalog, explicit) : null;
   const defaultVariant = variants.filter(variant => variant.aptitudes[target.style] === 'A').sort((a, b) =>
     GRADES.indexOf(b.aptitudes[target.surface]) + GRADES.indexOf(b.aptitudes[target.distance]) -
     GRADES.indexOf(a.aptitudes[target.surface]) - GRADES.indexOf(a.aptitudes[target.distance]))[0];
-  const trainee = variants.find(variant => variant.id === target.traineeId) ?? defaultVariant ?? variants[0];
+  const trainee = explicit ?? farm?.variant ?? defaultVariant ?? variants[0];
   if (!trainee) return { status: 'no-trainee', target, variants, overview };
   target.traineeId = trainee.id;
-  const pool = account.runs.filter(run => run.selection === 'owned' && run.presence !== 'historical' &&
-    available(catalog.characters[run.cardId], catalog));
   const borrowId = integer(input.borrowId);
   const level = integer(input.borrowLevel);
   const limitBreak = integer(input.borrowLB);
-  const cap = ({ 1: 20, 2: 25, 3: 30 })[catalog.supports[borrowId]?.rarity] + 5 * limitBreak;
-  const borrow = available(catalog.supports[borrowId], catalog) && limitBreak >= 0 && limitBreak <= 4 && level >= 1 && level <= cap ?
-    { id: borrowId, level, limitBreak } : null;
+  const cap = supportLevelCap(catalog.supports[borrowId], limitBreak, catalog);
+  const borrow = !input.borrowId || input.borrowId === 'auto' ? 'auto' : available(catalog.supports[borrowId], catalog) &&
+    limitBreak !== null && limitBreak >= 0 && limitBreak <= 4 && level >= 1 && level <= cap ? { id: borrowId, level, limitBreak } : null;
   const compare = rankPairs(trainee, pool, target, catalog, 2, target.purpose === 'parent' ? target.sparkTarget ?? target.distance : null);
   const coverageRows = coverage(trainee, pool, target.style, catalog);
   const donors = topDonors(pool, target, catalog, 'donor', 5).map(run => ({ run, scores: roleScores(run, target, catalog) }));
@@ -243,28 +323,32 @@ export function recommend(account, input, catalog) {
   if (target.purpose === 'parent') {
     const pink = target.sparkTarget ?? target.distance;
     return { ...result, status: 'parent-farming', careers: 1, steps: [
-      step('parent', trainee, compare[0], recipe('parent', pink, target.minimumStars, [], ['Speed', 'Power', 'Stamina']),
+      step('parent', trainee, farm?.pair ?? compare[0], { ...recipe('parent', pink, target.minimumStars, farm?.wins ?? [], [farmingStat(target)]), blueStars: 2 },
         account, target, catalog, borrow),
     ], alternative: compare[1] ? { careers: 1, pair: compare[1] } : null,
-    sparkEligibleAtStart: ['A', 'S'].includes(compare[0].inherited.aptitudes[pink]) };
+    farm: { automatic: !explicit, beneficiaries: farm?.beneficiaries ?? [] }, sparkEligibleAtStart: startA(farm?.pair ?? compare[0], pink) };
   }
   const thinDirectBranch = coverageRows.find(row => row.surface === target.surface && row.distance === target.distance)?.directReady === 0;
   const considerUpgrade = compare[0].ready && thinDirectBranch;
   const parent = compare[0].ready && !considerUpgrade ? null : bestParentProject(trainee, variants, pool, target, catalog, account);
   if (compare[0].ready && (!parent || target.focus === 'Champions Meeting' || parent.setup.score < compare[0].score - 4)) {
-    const branch = branchUpgrade(trainee, compare[0], pool, target, catalog);
-    const foundation = foundationUpgrade(branch, variants, pool, target, catalog);
+    const routes = upgradeRoutes(trainee, compare[0], variants, pool, account, target, catalog, borrow);
+    const [improvement] = routes;
     const upgrade = parent ? {
       careers: 2, pair: parent.setup,
       step: step('parent', parent.variant, parent.pair, recipe('parent', target.distance, 3), account, target, catalog, borrow),
     } : null;
     const steps = [step('final', trainee, compare[0], recipe('final', null, null), account, target, catalog, borrow)];
     return { ...result, status: 'final', steps,
-      branchUpgrade: branch, foundationUpgrade: foundation,
-      routes: target.purpose === 'account' ? upgradeRoutes(trainee, compare[0], branch, foundation, variants, pool, account, target, catalog, borrow) : [],
+      preferredRoute: target.purpose === 'target' && improvement && improvement.gain >= 3 + (improvement.careers - 2) * 2 ? improvement.id : null,
+      branchUpgrade: improvement?.upgrade ?? null, routes,
       alternative: upgrade ?? (compare[1] ? { careers: 1, pair: compare[1] } : null), careers: 1 };
   }
   if (!parent) {
+    const [best, ...routes] = upgradeRoutes(trainee, compare[0], variants, pool, account, target, catalog, borrow);
+    if (best) return { ...result, status: best.status, steps: best.steps, careers: best.careers,
+      projectedPair: best.projectedPair, branchUpgrade: best.upgrade, routes,
+      alternative: { careers: 1, pair: compare[0] } };
     const dirtTop = donors[0]?.run;
     return { ...result, status: 'blocked', missing: target.distance, candidateDonor: dirtTop ?? null };
   }
@@ -321,7 +405,7 @@ export function applyDecision(plan, advice, preference) {
   const valid = plan.target.purpose === 'account' && advice?.context === decisionKey(plan) ? advice : null;
   const requested = routes.find(route => route.id === preference);
   const suggested = routes.find(route => route.id === valid?.selected.id);
-  const selected = requested ?? suggested ?? routes[0];
+  const selected = requested ?? suggested ?? routes.find(route => route.id === plan.preferredRoute) ?? routes[0];
   const alternative = routes.find(route => route.id !== selected.id);
   return { ...plan, routes: routes.map(({ id, status, steps, careers, gain }) => ({ id, status, first: steps[0].trainee, careers, gain })),
     status: selected.status, steps: selected.steps, careers: selected.careers, projectedPair: selected.projectedPair,

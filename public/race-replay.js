@@ -25,7 +25,7 @@ function trackMap(track, width, height) {
   };
 }
 
-export function mountReplay(replay, t, n, portraits = [], artKeys = []) {
+export function mountReplay(replay, t, n, portraits = [], artKeys = [], publicArt = false) {
   const canvas = document.querySelector('#race-canvas');
   if (!canvas || !replay.frames.length || replay.track.length < 2) return;
   const ui = id => document.querySelector('#' + id);
@@ -48,11 +48,12 @@ export function mountReplay(replay, t, n, portraits = [], artKeys = []) {
   const timelineContext = timeline.getContext('2d');
   const portraitBox = ui('race-portrait');
   const portraitUrl = card => portraits.includes(card) ? '/api/portrait/' + card :
-    artKeys.includes('trainee-' + card) ? '/api/game-art/trainee-' + card : null;
+    Number.isSafeInteger(card) && card > 0 && (publicArt || artKeys.includes('trainee-' + card)) ? '/api/game-art/trainee-' + card : null;
   const skillIcon = event => {
-    if (!artKeys.includes('skill-' + event.icon)) return null;
+    if (!Number.isSafeInteger(event.icon) || event.icon <= 0 || (!publicArt && !artKeys.includes('skill-' + event.icon))) return null;
     const icon = new Image(20, 20);
     icon.alt = '';
+    icon.dataset.art = '';
     icon.src = '/api/game-art/skill-' + event.icon;
     return icon;
   };
@@ -70,6 +71,7 @@ export function mountReplay(replay, t, n, portraits = [], artKeys = []) {
     if (!portraitBox.hidden) {
       const avatar = new Image(42, 42);
       avatar.alt = '';
+      avatar.dataset.art = '';
       avatar.src = url;
       portraitBox.append(avatar);
     }

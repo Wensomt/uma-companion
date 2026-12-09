@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createServer } from 'node:http';
 import { demoAccount, demoCatalog, demoVeterans, demoSupports } from '../fixtures/demo.mjs';
 import { catalogFor } from '../src/catalog.mjs';
-import { chooseDeck, makeAgenda } from '../src/career.mjs';
+import { chooseDeck, makeAgenda, selectAgenda } from '../src/career.mjs';
 import { explain } from '../src/explain.mjs';
 import { CHARACTERS, decodeAccount, emptyAccount, mergeImport, SUPPORT, TRAINED } from '../src/import.mjs';
 import { comparePair, inheritance, roleScores } from '../src/lineage.mjs';
@@ -19,6 +19,8 @@ import { accountOpportunity } from '../src/account-plan.mjs';
 import { chooseScenario } from '../src/scenario.mjs';
 import { announcedGlobalEvents, futureContent } from '../src/foresight.mjs';
 import { createApp } from '../server.mjs';
+import { withMasterTraining } from '../src/master-supports.mjs';
+import { manualTraining, startingUniqueStats, supportFacts } from '../src/support-mechanics.mjs';
 
 const book = catalogFor(demoCatalog);
 const account = decodeAccount(demoAccount(), book);
@@ -191,6 +193,74 @@ test('Independent Training blocks same character and historically borrowed cards
   assert.ok(!block.cards.some(card => card.id === 9907));
 });
 
+test('Independent Training prioritizes stat sticks and searches one Global rental at its legal cap', () => {
+  const data = structuredClone(demoCatalog);
+  const levels = (type, effect) => [type, ...Array(11).fill(effect)];
+  const urara = { id: 30019, name: "[Urara's Day Off!] Haru Urara", charaId: 9007, rarity: 3, type: 'Guts',
+    effects: [levels(8, 15), levels(12, 35), levels(15, 5), levels(30, 1)],
+    unique: { level: 40, effects: [{ type: 1, value: 10 }, { type: 15, value: 5 }] } };
+  const rental = { id: 9991, name: 'Rental', charaId: 9911, rarity: 2, type: 'Speed',
+    effects: [levels(9, 60), levels(10, 60), levels(11, 60)] };
+  data.supports.push(urara, rental, { ...rental, id: 9992, charaId: 9912, release: '2099-01-01', effects: [levels(9, 300)] });
+  const catalog = catalogFor(data);
+  const owned = [...account.supports, { id: urara.id, level: 50, limitBreak: 4 }];
+  const auto = chooseDeck(trainee, owned, 'auto', catalog, target, 'auto', 3);
+  const manual = chooseDeck(trainee, owned, 'auto', catalog, target, 'manual', 3);
+  const statStick = auto.cards.find(card => card.id === urara.id);
+  assert.equal(statStick.initialStats, 35);
+  assert.equal(statStick.raceBonus, 10);
+  assert.equal(statStick.skillPointBonus, 1);
+  assert.deepEqual(auto.cards.filter(card => card.borrowed).map(({ id, level, rentalAssumed }) => [id, level, rentalAssumed]), [[9991, 45, true]]);
+  assert.notDeepEqual(auto.cards.map(card => card.id), manual.cards.map(card => card.id));
+  const ownTrainee = chooseDeck(catalog.characters[900701], owned, 'auto', catalog, target, 'auto', 3);
+  assert.ok(!ownTrainee.cards.some(card => card.id === urara.id));
+});
+
+test('Steam card tables use linked effect IDs and decode stat hint rewards, unique unlock and interpolation', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec(`
+      CREATE TABLE support_card_data(id,effect_table_id,unique_effect_id);
+      CREATE TABLE support_card_effect_table(id,type,init,limit_lv5,limit_lv10,limit_lv15,limit_lv20,
+        limit_lv25,limit_lv30,limit_lv35,limit_lv40,limit_lv45,limit_lv50);
+      CREATE TABLE support_card_unique_effect(id,lv,type_0,value_0,type_1,value_1,idle_mode_sub_rate);
+      CREATE TABLE support_card_group(support_card_id,chara_id);
+      CREATE TABLE single_mode_hint_gain(id,support_card_id,hint_group,hint_gain_type,hint_value_1,hint_value_2,group_id,condition_set_id);
+      CREATE TABLE single_mode_training_effect(scenario_id,command_id,target_type,effect_value,result_state,sub_id);
+      INSERT INTO support_card_data VALUES(9901,71,81), (9999,71,81);
+      INSERT INTO support_card_effect_table VALUES (71,8,0,-1,-1,-1,-1,-1,12,-1,-1,-1,20);
+      INSERT INTO support_card_unique_effect VALUES(81,40,15,5,0,0,30);
+      INSERT INTO support_card_group VALUES(9901,9001);
+      INSERT INTO single_mode_hint_gain VALUES (1,9901,1,1,1,3,0,0), (2,9901,2,0,210,1,0,0), (3,9901,3,0,211,1,0,7);
+      INSERT INTO single_mode_training_effect VALUES(5,101,1,10,2,1),(5,101,1,99,1,1);
+    `);
+    const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(row => row.name));
+    const catalog = catalogFor(withMasterTraining(db, tables, demoCatalog));
+    const card = catalog.supports[9901];
+    assert.equal(catalog.training.source, 'Steam Global master.mdb');
+    assert.equal(catalog.training.facility[5].Speed.Speed, 10);
+    assert.equal(catalog.supports[9999], undefined);
+    assert.deepEqual(card.hints, [210]);
+    assert.deepEqual(supportFacts(card, 35).hintStats, [{ name: 'Speed', value: 3 }]);
+    assert.equal(supportFacts(card, 35).effects[0].value, 14);
+    assert.equal(supportFacts(card, 39).unique.active, false);
+    assert.equal(supportFacts(card, 40).effects.find(row => row.id === 15).value, 5);
+    const deck = chooseDeck(trainee, account.supports, 'auto', catalog, target, 'auto', 3);
+    assert.ok(!deck.cards.some(entry => entry.id === card.id));
+  } finally { db.close(); }
+});
+
+test('Manual support outcome uses friendship, growth and bond-conditional effects in the specified turn', () => {
+  const card = { type: 'Speed', effects: [[1, 25], [5, 1], [8, 10]], unique: {
+    level: 30, effects: [{ type: 101, value: 100, value_1: 8, value_2: 10 }] } };
+  const trainee = { growth: { Speed: 20 } };
+  const base = { Speed: 10, Power: 3, SP: 5, Energy: -19 };
+  const result = bond => manualTraining(trainee, base, [card], { facility: 'Speed', participants: [{ card, level: 50, bond }] }).gains;
+  assert.deepEqual(result(0), { Speed: 13, Power: 4, SP: 5 });
+  assert.deepEqual(result(100), { Speed: 18, Power: 6, SP: 7 });
+  assert.equal(startingUniqueStats([{ value: 10, value_1: 2 }], ['Speed', 'Speed', 'Wit', 'Group']), 40);
+});
+
 test('scenario schedule avoids mandatory conflicts and duplicate G1; Dirt opens additional targets', () => {
   const dirtTrainee = book.characters[900301];
   const routes = inheritance(dirtTrainee, [account.runs[5]]);
@@ -205,7 +275,7 @@ test('scenario schedule avoids mandatory conflicts and duplicate G1; Dirt opens 
 });
 
 test('demo recommends using existing donors before the Sprint trainee and treats future sparks as goals', () => {
-  const plan = recommend(account, target, book);
+  const plan = recommend(account, { ...target, borrowId: 'none' }, book);
   const sprint = plan.coverage.find(row => row.distance === 'Sprint' && row.surface === 'Turf');
   assert.equal(sprint.deployable, 0);
   assert.notEqual(plan.status, 'final');
@@ -245,6 +315,39 @@ test('a former or projected Dirt donor can feed the next generation without occu
   assert.ok(plan.steps[0].fallsAway.some(run => run.name === expired.name));
 });
 
+test('a selected target can compare a GGP route that actually opens the GP roll with shorter routes', () => {
+  const data = structuredClone(demoCatalog);
+  for (const variant of data.characters) Object.assign(variant.aptitudes, { Sprint: 'A', Mile: 'A', Dirt: 'G' });
+  for (const [id, grade] of [[900201, 'C'], [900301, 'B'], [900401, 'A'], [900701, 'A']]) {
+    data.characters.find(row => row.id === id).aptitudes.Dirt = grade;
+  }
+  const catalog = catalogFor(data);
+  const imported = decodeAccount(demoAccount(), catalog);
+  const runs = [900201, 900501, 900401].map(id => ({ ...imported.runs.find(run => run.cardId === id),
+    branch: [null, null], sparks: id === 900201 ? [{ ...catalog.factors[31], stars: 3 }] : [],
+    raceEvidence: { status: 'known', wins: [903, 904, 907] } }));
+  const owned = imported.characters.filter(row => ![900102, 900601].includes(row.id));
+  const plan = recommend({ ...imported, characters: owned, runs },
+    { traineeId: 900101, purpose: 'target', distance: 'Sprint', parentingFocus: 'affinity', borrowId: 'none' }, catalog);
+  assert.ok(plan.routes.some(row => row.id === 'branch' && row.careers === 2));
+  const foundation = plan.routes.find(row => row.id === 'foundation');
+  assert.ok(foundation.gain > 0);
+  assert.deepEqual(foundation.steps.map(step => step.role), ['great-grandparent', 'grandparent', 'rebuild-parent', 'final']);
+  assert.deepEqual(foundation.steps[0].unlocksAptitude, { name: 'Dirt', old: 'B', next: 'A' });
+  const projectedGGP = foundation.steps[1].parents.find(run => run.projected);
+  assert.ok(projectedGGP);
+  assert.ok(!foundation.projectedPair.slots.some(run => run?.key === projectedGGP.key));
+  assert.equal(applyDecision(plan, null, 'foundation').steps[0].keep.pink, 'Dirt');
+});
+
+test('a selected target with a ready pair still loads when there is no rebuild route', () => {
+  const isolated = { ...account, characters: account.characters.filter(card => card.id === 900101) };
+  const plan = recommend(isolated, { purpose: 'target', traineeId: 900101, distance: 'Mile', borrowId: 'none' }, book);
+  assert.equal(plan.status, 'final');
+  assert.equal(plan.routes.length, 0);
+  assert.equal(applyDecision(plan, null).steps[0].trainee.id, 900101);
+});
+
 test('Parent Farming builds the selected trainee directly with a keep condition and no final target', () => {
   const plan = recommend(account, { purpose: 'parent', traineeId: 900301, sparkTarget: 'Dirt', minimumStars: 2 }, book);
   assert.equal(plan.status, 'parent-farming');
@@ -253,6 +356,34 @@ test('Parent Farming builds the selected trainee directly with a keep condition 
   assert.equal(plan.steps[0].keep.pink, 'Dirt');
   assert.equal(plan.steps[0].keep.stars, 2);
   assert.ok(plan.sparkEligibleAtStart);
+});
+
+test('Parent Farming can select an owned trainee and name distinct final beneficiaries', () => {
+  const plan = recommend(account, { purpose: 'parent', distance: 'Sprint' }, book);
+  assert.equal(plan.status, 'parent-farming');
+  assert.equal(plan.farm.automatic, true);
+  assert.equal(plan.steps.length, 1);
+  assert.ok(plan.sparkEligibleAtStart);
+  assert.ok(plan.farm.beneficiaries.some(row => row.trainee.id === 900101));
+  assert.ok(plan.farm.beneficiaries.every(row => row.trainee.charaId !== plan.trainee.charaId));
+});
+
+test('Parenting scenario compares SS and shared G1 and respects a manually selected scenario', () => {
+  const data = structuredClone(demoCatalog);
+  data.scenarios = [data.scenario, { id: 5, name: 'Grandmasters: Legacies Immortal' }, { id: 4, name: 'Trackblazer' }];
+  data.scenarioObjectives = { 5: { [900301]: { debutTurn: 12, mandatory: { 70: 906 } } } };
+  const catalog = catalogFor(data);
+  const racer = catalog.characters[900301];
+  const tree = inheritance(racer, []);
+  const setup = priority => selectAgenda(racer, tree, account, { ...target, ...priority }, catalog, 'auto', 'parent', [905], [905]);
+  const ss = setup({ parentingFocus: 'ss' });
+  assert.equal(ss.scenario.scenario.id, 5);
+  assert.equal(ss.agenda.prioritizeSS, true);
+  assert.equal(ss.scenario.comparisons.find(row => row.id === 4).supported, false);
+  const overlap = setup({ parentingFocus: 'affinity' });
+  assert.equal(overlap.scenario.scenario.id, 1);
+  assert.equal(overlap.agenda.races.find(row => row.race?.id === 905).expectedWin, 100);
+  assert.equal(setup({ parentingFocus: 'affinity', scenarioId: 5 }).scenario.scenario.id, 5);
 });
 
 test('scenario choice weighs observed SS+ and uses verified goals only', () => {

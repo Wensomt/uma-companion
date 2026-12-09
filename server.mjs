@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { Worker } from 'node:worker_threads';
 import { catalogFor, emptyCatalog } from './src/catalog.mjs';
 import { decodeAccount } from './src/import.mjs';
 import { localStore, readJSON, writeJSON } from './src/storage.mjs';
@@ -25,6 +26,8 @@ import { publicArt } from './src/public-art.mjs';
 import { supportTierQuestion, supportTiers } from './src/support-tiers.mjs';
 import { skillResearch } from './src/skill-research.mjs';
 import { aiStudy } from './src/ai-study.mjs';
+import { supportFacts } from './src/support-mechanics.mjs';
+import { supportLevelCap } from './src/career.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const today = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Warsaw' }).format(new Date());
@@ -84,8 +87,9 @@ export async function createApp({ directory = process.env.UMA_DATA_DIR ?? join(r
   let stopping = false;
   let evidenceRevision = research?.info().rankRevision ?? 0;
   const snapshot = () => ({ boot, catalog: catalog.version, build: catalog.gameVersion,
+    japan: catalog.japan && catalog.japan.version + '/' + catalog.japan.asOf,
     imported: Object.values(store.read().imports).map(row => row.at).join('/'), evidence: evidenceRevision,
-    advice: study?.advice()?.at ?? null });
+    advice: study?.advice()?.at ?? null, roadmap: study?.roadmap()?.entries.at(-1)?.at ?? null });
 
   function session(useDemo) {
     const rules = useDemo ? demo : catalog;
@@ -150,12 +154,31 @@ export async function createApp({ directory = process.env.UMA_DATA_DIR ?? join(r
   const study = aiStudy(directory, {
     model: ai, research, engine, catalog: () => catalog, account: store.read, installation: () => install,
     plan: () => { const { account, rules } = session(false); return getPlan(account, { purpose: 'account' }, rules); },
+    accountPlan: {
+      account: () => session(false).account,
+      project: (goal, signal) => {
+        const { account, rules } = session(false);
+        return new Promise((resolve, reject) => {
+          signal.throwIfAborted();
+          const worker = new Worker(new URL('./src/account-roadmap-worker.mjs', import.meta.url),
+            { workerData: { goal, account, catalog: rules } });
+          const abort = () => worker.terminate();
+          signal.addEventListener('abort', abort, { once: true });
+          worker.once('message', resolve);
+          worker.once('error', reject);
+          worker.once('exit', code => {
+            signal.removeEventListener('abort', abort);
+            if (code !== 0) reject(new Error('Account project worker stopped.'));
+          });
+        });
+      },
+    },
     onEvidence: refreshEvidence,
   });
   async function studySkills() {
-    if (stopping || simulating || updating || !research) return;
+    if (stopping || simulating || updating) return;
     if (study && ai.available) return study.tick();
-    if (study?.paused()) return;
+    if (!research || study?.paused()) return;
     if (await research.sweep(catalog, store.read())) refreshEvidence();
   }
   const raceReports = new Map();
@@ -184,6 +207,7 @@ export async function createApp({ directory = process.env.UMA_DATA_DIR ?? join(r
           japan: rules.japan && { date: rules.japan.asOf, version: rules.japan.version, characters: Object.keys(rules.japan.characters).length,
             supports: Object.keys(rules.japan.supports).length, skills: Object.keys(rules.japan.skills).length, scenarios: rules.japan.scenarios?.length ?? 0 },
           advice: url.searchParams.get('demo') === '1' ? null : study?.advice(),
+          roadmap: url.searchParams.get('demo') === '1' ? null : study?.roadmap(),
           warnings: account.warnings, variants: eligibleTrainees(account, rules),
           master: rules.master ?? null, parenting: rules.parenting ?? null, scenarios: rules.scenarios ?? [],
           future: rules.future ?? null,
@@ -192,7 +216,9 @@ export async function createApp({ directory = process.env.UMA_DATA_DIR ?? join(r
             skills: run.skills.map(skill => ({ ...skill, iconId: rules.skills[skill.id]?.iconId })), selection: run.selection, presence: run.presence })),
           cards: account.supports?.map(card => {
             const data = rules.supports[card.id];
-            return { ...card, type: data?.type, rarity: data?.rarity, hintsKnown: Boolean(data?.release),
+            return { ...card, type: data?.type, rarity: data?.rarity, hintsKnown: Boolean(data?.release || data?.hintRewards),
+              facts: data ? supportFacts(data, card.level) : null,
+              cap: Number.isInteger(card.limitBreak) ? supportLevelCap(data, card.limitBreak, rules) : null,
               hints: (data?.hints ?? []).map(id => rules.skills[id]?.name).filter(Boolean),
               events: (data?.events ?? []).map(id => rules.skills[id]?.name).filter(Boolean) };
           }) ?? null, characters: account.characters, courses: Object.values(rules.courses), events: Object.values(rules.events),
@@ -222,7 +248,7 @@ export async function createApp({ directory = process.env.UMA_DATA_DIR ?? join(r
       if (req.method === 'GET' && url.pathname === '/api/import-times') {
         return send(200, { imports: store.read().imports, issues: store.read().issues, live: live.state(),
           catalogVersion: catalog.version, catalogSync: updater.state(), gameArt: artStatus(), research: research?.info() ?? null,
-          snapshot: snapshot(), runtime: ai.info(), advice: study?.advice() });
+          snapshot: snapshot(), runtime: ai.info(), advice: study?.advice(), roadmap: study?.roadmap() });
       }
       if (req.method === 'GET' && url.pathname === '/api/health') return send(200, { app: 'uma-companion', stopping });
       if (req.method === 'GET' && url.pathname === '/api/study') return send(200, study?.status(

@@ -21,6 +21,12 @@ export function withMasterContent(db, tables, catalog, owned = {}) {
   const ownedCards = new Set([...(owned.runs ?? []).map(row => row.cardId), ...(owned.characters ?? []).map(row => row.id)]);
   const ownedSupports = new Set((owned.supports ?? []).map(row => row.id));
   const ownedSkills = new Set((owned.runs ?? []).flatMap(row => (row.skills ?? []).map(skill => skill.id)));
+  if (tables.has('single_mode_hint_gain')) for (const row of db.prepare(`
+    SELECT support_card_id AS card, hint_value_1 AS skill FROM single_mode_hint_gain
+    WHERE hint_gain_type=0 AND condition_set_id=0 AND group_id=0
+  `).all()) {
+    if (supports.has(row.card) || ownedSupports.has(row.card)) ownedSkills.add(row.skill);
+  }
 
   const selectedGrades = aptitudeKeys.map(key => 'r.proper_' + key).join(',');
   const cardUniques = tables.has('skill_set') ? new Map(db.prepare(`SELECT c.card_id, s.skill_id1 AS uniqueSkill

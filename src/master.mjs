@@ -4,6 +4,7 @@ import { basename, isAbsolute } from 'node:path';
 import { distanceClass } from './catalog.mjs';
 import { scenarioNames } from './scenario.mjs';
 import { withMasterContent } from './master-content.mjs';
+import { withMasterTraining } from './master-supports.mjs';
 
 const grades = { 100: 'G1', 200: 'G2', 300: 'G3' };
 const normalizedName = name => name.toLowerCase().replace(/\s+/g, ' ').trim();
@@ -92,7 +93,7 @@ export function attachMaster(catalog, path, gameVersion = null, owned = {}) {
   const db = new DatabaseSync(path, { readOnly: true, enableDoubleQuotedStringLiterals: false });
   try {
     const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all().map(row => row.name));
-    catalog = withMasterContent(db, tables, catalog, owned);
+    catalog = withMasterTraining(db, tables, withMasterContent(db, tables, catalog, owned));
     const records = db.prepare(`
       SELECT i.id AS instance, r.id AS race, r.grade, r.[group] AS raceGroup, r.course_set AS course, r.start_date AS starts,
         c.distance AS meters, c.ground, n.text AS name
@@ -166,7 +167,9 @@ export function attachMaster(catalog, path, gameVersion = null, owned = {}) {
     const career = careerRoutes(db, tables, catalog, verifiedPrograms);
     const labels = ['characters', 'supports', 'skills'].map(key =>
       (catalog[key] ?? []).map(row => [row.id, row.name, row.variant, row.iconId]));
-    const hash = createHash('sha256').update(JSON.stringify([programs, awards, points, members, parenting, career, labels])).digest('hex').slice(0, 10);
+    const training = [catalog.training, (catalog.supports ?? []).map(card => [card.id, card.effects, card.unique, card.members, card.hintRewards]),
+      (catalog.characters ?? []).map(card => [card.id, card.growth])];
+    const hash = createHash('sha256').update(JSON.stringify([programs, awards, points, members, parenting, career, labels, training])).digest('hex').slice(0, 10);
     return {
       ...catalog, master: { fingerprint: hash, programs: programs.length, saddles: awards.length },
       gameVersion: gameVersion || catalog.gameVersion,

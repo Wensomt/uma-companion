@@ -5,6 +5,8 @@ import { STYLES } from './catalog.mjs';
 import { auditGameKnowledge, installedSkillFacts, installedStudyPage } from './game-knowledge.mjs';
 import { structuredModel } from './structured-model.mjs';
 import { decisionKey, decisionRoutes } from './planner.mjs';
+import { roadmapOptions, summarizeRoadmap } from './account-roadmap.mjs';
+import { supportFacts } from './support-mechanics.mjs';
 
 const modes = ['reference', 'debuff', 'reference-wet', 'debuff-wet'];
 const named = node => node && (node.name + (node.variant ? ' [' + node.variant + ']' : ''));
@@ -140,8 +142,7 @@ function interpretationsFor(result) {
   { id: 'context', type: interpretations.context }, { id: 'retest', type: interpretations.retest }];
 }
 
-export function aiStudy(directory, { model, research, engine, catalog, account, installation, plan, onEvidence }) {
-  if (!research) return null;
+export function aiStudy(directory, { model, research, engine, catalog, account, installation, plan, accountPlan, onEvidence }) {
   const db = new DatabaseSync(join(directory, 'ai-study.sqlite'));
   db.exec(`CREATE TABLE IF NOT EXISTS study_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS study_log (seq INTEGER PRIMARY KEY, at TEXT NOT NULL, kind TEXT NOT NULL, item TEXT NOT NULL);
@@ -176,6 +177,10 @@ export function aiStudy(directory, { model, research, engine, catalog, account, 
   let advice = get('advice', null);
   let lastAdvice = get('lastAdvice', -1);
   let lastSourceStudy = get('lastSourceStudy', -1);
+  let roadmap = get('roadmap', null);
+  let nextRoadmapAt = 0;
+  const roadmapKey = (rules, roster) => hash([rules.gameVersion, rules.version, rules.asOf, roster.imports, notes.at(-1)?.at,
+    Math.floor(Date.now() / (6 * 60 * 60_000))]);
   const record = (kind, data) => {
     if (!closed) log.run(clock(), kind, JSON.stringify(data));
   };
@@ -240,6 +245,39 @@ export function aiStudy(directory, { model, research, engine, catalog, account, 
     set('lastAdvice', lastAdvice);
     record('advice', { choice: option.role, trainee: option.trainee, careers: option.careers });
   }
+  async function reviewRoadmap(rules, raw) {
+    if (!accountPlan) return;
+    const context = roadmapKey(rules, raw);
+    if (roadmap?.context !== context) {
+      roadmap = { context, build: rules.gameVersion, catalog: rules.version, entries: [], pending: 0, watch: [] };
+    }
+    const current = plan();
+    const proposals = roadmapOptions(current, accountPlan.account(), rules);
+    const finished = new Set(roadmap.entries.map(row => row.goal.id));
+    const options = proposals.options.filter(row => !finished.has(row.id));
+    roadmap = { ...roadmap, pending: options.length, watch: proposals.watch };
+    if (!options.length) { set('roadmap', roadmap); return; }
+    stage = 'roadmap';
+    const reply = await infer('Choose one account project to evaluate next. Consider the next confirmed race, two to three months of parent reuse, ' +
+      'the missing Team Trials slots and the time cost of Parent, GP and GGP generations. JP forecasts are watch items only. ' +
+      'Use only given options. Treat positive projected gains as conditional on the required rolls. Return JSON.', {
+      options, owner: notes.slice(-2).map(row => row.text), completed: roadmap.entries.map(row =>
+        ({ goal: row.goal.profile, reason: row.reason, result: row.result.status, careers: row.result.careers,
+          gain: row.result.gain, beneficiaries: row.result.beneficiaries?.slice(0, 3) })),
+      upcoming: proposals.watch, active: current.target.event ?? current.target.focus,
+    }, decisionSchema(options.map(option => option.id), tactics), { maxTokens: 85, signal: abort.signal });
+    if (closed || paused) return;
+    const goal = options.find(row => row.id === reply.option);
+    if (!goal || !tactics.includes(reply.reason)) throw new Error('Invalid account project.');
+    if (roadmapKey(catalog(), account()) !== context) return;
+    const result = goal.input ? await accountPlan.project(goal, abort.signal) : summarizeRoadmap(goal, current, accountPlan.account(), rules);
+    if (closed || paused || roadmapKey(catalog(), account()) !== context) return;
+    const entry = { goal, result, reason: reply.reason, at: clock() };
+    roadmap = { ...roadmap, pending: options.length - 1, entries: [...roadmap.entries, entry] };
+    set('roadmap', roadmap);
+    record('roadmap', { name: result.first ?? goal.name ?? goal.profile, profile: goal.profile, role: result.status,
+      careers: result.careers, reason: reply.reason, build: rules.gameVersion });
+  }
   async function inspectSource() {
     const phase = Math.floor(count() / 4);
     const topic = ['skills', 'supports', 'trainees'][phase % 3];
@@ -250,7 +288,9 @@ export function aiStudy(directory, { model, research, engine, catalog, account, 
     const rules = catalog();
     const records = rows.map(row => ({ ...row,
       knownGlobal: Boolean(({ skills: rules.skills, supports: rules.supports, trainees: rules.characters })[topic][row.id]),
-      modeled: topic === 'skills' && Boolean(engine.skillData[row.id]),
+      ...(topic === 'supports' && rules.supports[row.id]?.effectSource ? { factsAtMLB: supportFacts(rules.supports[row.id], 35 + row.rarity * 5),
+        hints: rules.supports[row.id].hints.slice(0, 6) } : {}),
+      modeled: topic === 'skills' && Boolean(engine?.skillData[row.id]),
       condition: row.condition?.slice(0, 100),
     }));
     if (!records.length) return;
@@ -279,6 +319,13 @@ export function aiStudy(directory, { model, research, engine, catalog, account, 
         try { await review(); } catch { if (!closed) record('review-retry', {}); }
       }
       if (closed || paused) return;
+      if (accountPlan && Date.now() >= nextRoadmapAt && (roadmap?.pending !== 0 ||
+          roadmap.context !== roadmapKey(rules, raw))) {
+        nextRoadmapAt = Date.now() + (research ? 45_000 : 10_000);
+        try { await reviewRoadmap(rules, raw); } catch { if (!closed) record('roadmap-retry', {}); }
+      }
+      if (closed || paused) return;
+      if (!research || !engine) { stage = 'running'; return; }
       if (count() >= 4 && count() % 4 === 0 && lastSourceStudy !== count()) {
         await inspectSource().catch(() => {});
       }
@@ -353,7 +400,7 @@ export function aiStudy(directory, { model, research, engine, catalog, account, 
     } finally { active = null; busy = false; }
   }
   return {
-    tick, advice: () => advice, paused: () => paused,
+    tick, advice: () => advice, roadmap: () => roadmap, paused: () => paused,
     findings(question, target) {
       const wanted = String(question).toLowerCase();
       return recent.all(100).map(row => JSON.parse(row.data)).filter(row => row.build === catalog().gameVersion && (
@@ -366,8 +413,8 @@ export function aiStudy(directory, { model, research, engine, catalog, account, 
       const entries = search || kind || limit > 16 ? db.prepare(`SELECT seq, at, kind, item FROM study_log
         WHERE (?='' OR kind=?) AND (?='' OR instr(lower(item),lower(?))>0) ORDER BY seq DESC LIMIT ?`)
         .all(kind, kind, search, search, Math.min(120, Math.max(16, limit))) : tail.all(16);
-      return { status: paused ? 'paused' : !model.available ? 'engine-only' : stage, active, studies: count(), samples: research.info().seeds,
-        measurements: research.info().cases, coverage: index(), advice, notes, remaining: stopAfter === null ? null : Math.max(0, stopAfter - count()),
+      return { status: paused ? 'paused' : !model.available ? 'engine-only' : stage, active, studies: count(), samples: research?.info().seeds,
+        measurements: research?.info().cases, coverage: index(), advice, roadmap, notes, remaining: stopAfter === null ? null : Math.max(0, stopAfter - count()),
         tested: { ...breadth.get(build), ...distinctSkills.get(build) }, runtime: model.info?.(),
         activity: entries.map(row => ({ ...row, item: JSON.parse(row.item) })) };
     },

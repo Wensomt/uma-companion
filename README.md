@@ -45,6 +45,8 @@ Katalog Global automatycznie reaguje na nowy build Steam, zmianę lokalnego `mas
 
 **Import → Grafiki z gry** pokazuje osobno liczbę pakietów znalezionych na dysku, gotowych obrazów i błędy dekodera. Companion sprawdza aktualny lokalny manifest po zmianie buildu lub listy ID w katalogu. Zapisuje czytelne tekstury do własnego cache według buildu i dokładnego wariantu. W buildzie Steam `26751711` standardowy UnityPy zgłaszał błąd LZ4 w pakietach portretów, kart i ikon. Rodowody pokazują w takim przypadku czytelny identyfikator stroju, wynik runu i sparki.
 
+Jeżeli tekstura Steam jest niedostępna, Companion automatycznie ładuje publiczny obraz GameTora po ID stroju, karty lub ikony. Zapisuje pobrane obrazy w `.uma-local/public-art/` i sprawdza ich ważność, kiedy są ponownie potrzebne. Katalog aktualizuje listę ID po zmianie daty lub buildu. Do tego źródła grafik wystarcza Node.js, a UnityPy jest opcjonalny. [GameTora](https://gametora.com/umamusume)
+
 Do weryfikacji uruchom `node --test`. Test HTTP wymaga dostępu do lokalnego loopbacku. Standardowy port można zmienić przez `UMA_PORT`.
 
 ## Tryby planera
@@ -53,11 +55,17 @@ Do weryfikacji uruchom `node --test`. Test HTTP wymaga dostępu do lokalnego loo
 
 Ekran wyświetla jeden aktualny run z parentami, deckiem i agendą. Pasujący do bieżących danych wybór Qwen może przełączyć plan na przebudowę parenta lub ścieżkę od GGP. Pod planem można ręcznie wybrać alternatywę i obejrzeć odpowiadający jej setup. Prognoza fanów sumuje dostępne dane o nagrodach za wygrane i bonus talii. Nieznana nagroda jest oznaczona osobno.
 
-**Własny cel** pozwala wybrać trainee, dystans, nawierzchnię, styl i tor. **Parent Farming** zaczyna od wybranej trainee i targetu sparka. Plan kończy się uzyskaniem samodzielnego dawcy. Każdy preset pokazuje wybraną karierę, utracone tury treningu i próg zachowania.
+**Własny cel** pozwala wybrać trainee, dystans, nawierzchnię, styl i tor. Plan porównuje gotową parę z przebudową parenta, nowym dziadkiem i trasą od pradziadka, jeśli ten etap otwiera aptitude albo wpisy G1 w agendzie dziadka. **Parent Farming** może sam wybrać posiadaną trainee, wskazać komu przyda się planowany roll i przejść do planu dla wybranej finalnej Umy. Ręczny wybór trainee nadal jest dostępny.
+
+**Independent Training** ocenia startowe staty, bonusy treningu, SP, Race Bonus i karty powiązane ze scenariuszem. Manual nadaje większą wagę dostępności skilli i treningom specjalizacji. Domyślna pożyczka przeszukuje wydane karty Global i może zaproponować jedną na MLB, z potwierdzeniem dostępności w grze po stronie użytkownika. Można wskazać dostępną kartę z poziomem i LB albo wyłączyć pożyczkę. [Independent Training](https://uma.guide/guides/independent-training)
+
+**Policzalne efekty talii** używają wartości z `master.mdb` dla kart, limitów LB, stałych efektów unique, wzrostu trainee i bazowego treningu scenariusza. Przykład liczy jedną turę Manual w pokazanych warunkach, w tym proste efekty zależne od bond i składu talii. Estymacja całego Independent Training nadal ma osobny model. Katalog publiczny uzupełnia informacje o eventach. [Wzór treningu](https://uma.guide/guides/career-mechanics#formula-for-calculating-training-gain)
 
 W **Rodowodach** kliknij slot A lub B, aby wyszukać run po nazwie, stroju, wyniku albo nazwie sparka. Wybór można zawęzić do wskazanego różowego sparka. Lista pokazuje G1 i zielony spark obok konkretnego runu oraz ukrywa niedostępne i konfliktowe postacie.
 
 **Kalendarz i JP** odróżnia datowane zapowiedzi Global od archiwum JP oraz przewidywanych dat Global. Przy prognozowanym CM można ręcznie użyć kursu JP w planerze. Prognozy poza potwierdzonymi danymi nie wpływają na tryb automatyczny ani pulę wyboru kart lub trainee. [Archiwum i kursy](https://gametora.com/umamusume/events/champions-meeting)
+
+**Tier lista kart** porównuje jeden typ, np. Wit, w wybranej puli, roli i profilu trasy. Dla kolekcji używa aktualnych poziomów i LB. Dla Global oraz JP można ustawić wspólny LB, domyślnie MLB. Wynik jest względną heurystyką efektów treningu, dopasowanych hintów/eventów i premii wyścigowych. Katalog JP zawiera wydane warianty, supporty, skille powiązane ze źródłami i scenariusze. W **Wyjaśnieniach** wpisz np. „tier lista Wit JP pod Front Runner Medium”.
 
 ## Co liczy silnik
 
@@ -65,13 +73,15 @@ W **Rodowodach** kliknij slot A lub B, aby wyszukać run po nazwie, stroju, wyni
 - Ranking sprawdza aktualne pary oraz sześć slotów Inspiration. Pokazuje osobno bazowe affinity, znane wspólne G1 na właściwych powiązaniach i użyteczność sparków. Punkty rekomendacji oraz modelowe **+3** za wspólny nominalny G1 służą porównaniu. Klient może rozróżniać specjalne wersje tego samego wyścigu i stosować własne reguły dla danego buildu. Wspólne wygrane liczone są raz na powiązanie. Biały race spark, pojedynczy wpis o zwycięstwie i nieznany wpis są odrębnymi dowodami. [Badanie affinity w wersji Global](https://uma.moe/research/affinity)
 - Startowe niebieskie sparki dziadków mają inne wartości niż sparki parentów. Różowe sparki podnoszą startowe aptitude maksymalnie do A. Zielony spark bezpośredniego parenta daje hint do kupienia. Pozostałe skille w drzewie zależą od Inspiration, a przyszły veteran musi wylosować własny spark. [Sparks & Inheritance](https://uma.guide/guides/sparks)
 - Planer porównuje gotowe pary, kandydatów na GP i dawców pod wcześniejsze pokolenie. Ścieżki projekcji są ograniczone do krótkich wariantów z najwyżej ocenionymi dawcami. Próg planera to startowe A/S dla stylu, dystansu i nawierzchni oraz co najmniej 3★ docelowego dystansu. Wygrane i sparki z przyszłej kariery wymagają kolejnego importu.
-- Kalendarz karier czyta cele trainee z tabel Steam, gdy scenariusz używa obsługiwanej ścieżki. Automatyczny wybór porównuje zapisane wyniki SS+ oraz rozmiar próby. Próg SS pochodzi z `single_mode_rank`. Tryb treningu w historycznych eksportach pozostaje nieznany. Model skraca opcjonalną agendę parent farmingu, żeby zostawić więcej tur na trening. Obliczenia SP, dostępu do hintów i event chainów pozostają estymacjami. Trackblazer ma odrębną ścieżkę i jego wyniki służą do porównania historii. [Kursy i geometria](https://gametora.com/umamusume/racetracks)
+- Kalendarz karier odczytuje cele trainee dla obsługiwanych scenariuszy. Wybierz **SS i statystyki**, aby ograniczyć opcjonalne starty, albo **Wspólne wygrane G1**, aby porównać liczbę pożądanych startów w dostępnych agendach. Próg SS pochodzi z `single_mode_rank`. Historia pokazuje odsetek SS+ tylko w zapisanych runach ze wszystkich trybów. Obliczenia SP, hintów i event chainów są estymacjami. Trackblazer jest widoczny w historii i porównaniu scenariuszy, z osobnym progiem Grade Points wymagającym weryfikacji agendy. [Sparki scenariuszy](https://uma.guide/guides/race-sparks) · [Trackblazer](https://gametora.com/umamusume/trackblazer)
 - `succession_initial_factor` ustala bonusy startowe i poziomy podniesienia aptitudes. `succession_relation_rank` daje progi 0–50, 51–150 i 151+. Mechanika rolla Inspiration i pełna zgodność symbolu z klientem wymagają obserwacji w grze. Patent opisuje architekturę losowania, a badania publiczne podają pomiary. [Patent Cygames](https://patents.google.com/patent/JP2022128455A/en) · [Pomiary Inspiration](https://uma.moe/research/sparks/)
 - Live Collection używa kontraktu i modułów źródłowych umadump. Surowe kolekcje są przekazywane w pamięci, a Companion zapisuje znormalizowane rekordy. [Licencja i zgodność](./THIRD-PARTY.md)
 
 ## AI lokalne
 
 **Konsola AI** uruchamia automatyczną pętlę badawczą, gdy Companion działa. Qwen wybiera prawidłowy eksperyment, GlobalSim mierzy wynik, a Qwen wybiera wniosek oparty na dostępnych pomiarach. Bazy `.uma-local/ai-study.sqlite` i `.uma-local/skill-research.sqlite` zachowują przebieg, wyniki i ustawienia po restarcie. Kartę przeglądarki można zamknąć podczas pracy serwera. **Pause** zatrzymuje uruchamianie kolejnych zadań, a **Send Priority** przekazuje modelowi preferencje do następnych decyzji. Odczyt klienta w konsoli pokazuje osobno rozmiar lokalnej bazy Steam, katalog Global i pokrycie silnika.
+
+**Plan konta na 90 dni** analizuje potwierdzone CM, najważniejsze luki Team Trials oraz przygotowane ścieżki Parent, GP i GGP. Qwen wybiera temat do zbadania. Planer przelicza go w tle na podstawie bieżącego rosteru i zapisuje pełne etapy, warunki rolla, potrzebną pożyczkę i policzalne zyski z podnoszenia poziomów supportów. Daty z JP pozostają prognozami. Nowy import, katalog lub priorytet przełącza analizę na aktualny kontekst.
 
 Konsola pozwala filtrować zapisane próby, rozwijać wyniki per skill i ustawić liczbę hipotez od teraz do automatycznej pauzy. Licznik pomiarów oznacza konfiguracje. Unikalne tory i skille mają osobne liczniki. Nowe wyniki mają metadane wersji, a zapisane aktywacje są przypisane po identyfikatorze skilla. Zmiana pomiarów wykorzystywanych przez ranking odświeża plan bez resetowania rozmowy ani replayu.
 

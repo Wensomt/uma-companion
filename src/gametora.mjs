@@ -63,9 +63,26 @@ const trackNames = {
 };
 
 export function supportEffect(card, type, level) {
+  if (!Number.isFinite(level) || level < 1) return 0;
   const entries = card.effects?.find(row => row[0] === type)?.slice(1) ?? [];
-  const thresholds = [1, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50];
-  return entries.reduce((last, value, j) => thresholds[j] <= level && value >= 0 ? value : last, 0);
+  let lower;
+  for (const [i, value] of entries.entries()) {
+    if (!Number.isFinite(value) || value < 0) continue;
+    const at = i * 5;
+    if (at === level) return value;
+    if (at > level) return lower ? lower.value + Math.floor((value - lower.value) * (level - lower.at) / (at - lower.at)) : 0;
+    lower = { value, at };
+  }
+  return lower?.value ?? 0;
+}
+
+export function fixedSupportEffect(card, type, level) {
+  const base = supportEffect(card, type, level);
+  const unique = card.unique ?? (card.id === 30019 ? { level: 40, effects: [{ type: 1, value: 10 }, { type: 15, value: 5 }] } : null);
+  const bonus = level >= unique?.level ? (unique.effects ?? []).filter(effect => effect.type === type && Number.isFinite(effect.value))
+    .map(effect => effect.value) : [];
+  return type === 1 ? bonus.reduce((total, value) => (1 + total / 100) * (100 + value) - 100, base) :
+    bonus.reduce((total, value) => total + value, base);
 }
 
 function effectsByLevel(card, type) {
@@ -108,6 +125,7 @@ export function transformCatalog(raw, manifest, asOf, gameVersion = null, jpAsOf
     variant: (row.title_en_gl ?? row.title).replace(/^\[|\]$/g, ''),
     rarity: row.rarity, aptitudeSource: 'Global catalog',
     aptitudes: Object.fromEntries(APTITUDES.map((name, i) => [name, row.aptitude[i]])),
+    growth: Object.fromEntries(STATS.map((name, i) => [name, row.stat_bonus?.[i] ?? 0])),
     innate: row.skills_innate ?? [], uniqueId: row.skills_unique?.[0] ?? null, release: row.release_en,
   }));
   const released = new Set(characters.map(row => row.id));
@@ -122,7 +140,7 @@ export function transformCatalog(raw, manifest, asOf, gameVersion = null, jpAsOf
   const validSkills = new Set(skills.map(row => row.id));
   const supportRows = raw['support-cards'].filter(row => row.release_en && row.release_en <= asOf);
   const supports = supportRows.map(row => ({
-    id: row.support_id, charaId: row.char_id, name: supportName(row), effects: row.effects,
+    id: row.support_id, charaId: row.char_id, name: supportName(row), effects: row.effects, unique: row.unique,
     type: typeNames[row.type] ?? row.type, rarity: row.rarity, release: row.release_en,
     hints: (row.hints?.hint_skills ?? []).filter(skill => validSkills.has(skill)),
     events: (row.event_skills ?? []).filter(skill => validSkills.has(skill)),
